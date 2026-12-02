@@ -57,6 +57,8 @@ final class SubsystemSettings: ObservableObject {
     /// Preferred app window display transport: `"auto"` (raw SHM when `mas-windowd` is available, else scrcpy), `"shm"`, or `"scrcpy"`.
     @Published var displayTransport: String { didSet { defaults.set(displayTransport, forKey: "displayTransport") } }
     @Published var notifications: Bool { didSet { defaults.set(notifications, forKey: "notifications") } }
+    /// Overlay a small green Android robot badge on each generated Mac app launcher icon.
+    @Published var badgeAppIcons: Bool { didSet { defaults.set(badgeAppIcons, forKey: "badgeAppIcons") } }
     @Published var performanceMode: PerformanceMode {
         didSet { defaults.set(performanceMode.rawValue, forKey: "performanceMode") }
     }
@@ -88,6 +90,7 @@ final class SubsystemSettings: ObservableObject {
         scrcpyVideoCodec = defaults.string(forKey: "scrcpyVideoCodec") ?? "auto"
         displayTransport = defaults.string(forKey: "displayTransport") ?? "auto"
         notifications = defaults.object(forKey: "notifications") as? Bool ?? true
+        badgeAppIcons = defaults.object(forKey: "badgeAppIcons") as? Bool ?? true
         performanceMode = PerformanceMode(saved: defaults.string(forKey: "performanceMode") ?? "") ?? .smart
         controllers = defaults.object(forKey: "controllers") as? Bool ?? true
         autoCleanup = defaults.object(forKey: "autoCleanup") as? Bool ?? true
