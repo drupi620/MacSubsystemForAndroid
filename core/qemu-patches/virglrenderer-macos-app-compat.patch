@@ -1,0 +1,335 @@
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -80,8 +80,28 @@
+    if (!dev->physical_device->EXT_image_drm_format_modifier) {
+       args->ret = vkr_image_fix_drm_format(dev, (VkImageCreateInfo *)args->pCreateInfo);
+       if (args->ret != VK_SUCCESS) {
++         return;
++      }
++   }
++
++   /* On macOS Metal (KosmicKrisp), linear MTLTextures must be MTLTextureType2D
++    * with 1 layer and 1 sample. KosmicKrisp promotes linear images with
++    * VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT (or arrayLayers > 1) to
++    * MTLTextureType2DArray, causing Metal to abort during vkBindImageMemory2.
++    * Strip INPUT_ATTACHMENT_BIT on linear images and reject unsupported linear
++    * array/3D/multisample images cleanly. */
++   if (dev->physical_device->is_metal_export_supported &&
++       args->pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR) {
++      VkImageCreateInfo *create_info = (VkImageCreateInfo *)args->pCreateInfo;
++      if (create_info->arrayLayers > 1 ||
++          create_info->imageType == VK_IMAGE_TYPE_3D ||
++          create_info->samples > VK_SAMPLE_COUNT_1_BIT) {
++         vkr_log("rejecting unsupported linear Metal image (type=%d layers=%u samples=%u)",
++                 create_info->imageType, create_info->arrayLayers, create_info->samples);
++         args->ret = VK_ERROR_FORMAT_NOT_SUPPORTED;
+          return;
+       }
++      create_info->usage &= ~VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    }
+ 
+    /* XXX If VkExternalMemoryImageCreateInfo is chained by the app, all is
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -671,11 +671,26 @@
+    struct vkr_physical_device *physical_dev =
+       vkr_physical_device_from_handle(args->physicalDevice);
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
++
++   VkImageUsageFlags usage = args->usage;
++   if (physical_dev->is_metal_export_supported &&
++       args->tiling == VK_IMAGE_TILING_LINEAR) {
++      usage &= ~VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++   }
+ 
+    vn_replace_vkGetPhysicalDeviceImageFormatProperties_args_handle(args);
+    args->ret = vk->GetPhysicalDeviceImageFormatProperties(
+-      args->physicalDevice, args->format, args->type, args->tiling, args->usage,
++      args->physicalDevice, args->format, args->type, args->tiling, usage,
+       args->flags, args->pImageFormatProperties);
++
++   if (args->ret == VK_SUCCESS &&
++       physical_dev->is_metal_export_supported &&
++       args->tiling == VK_IMAGE_TILING_LINEAR &&
++       args->pImageFormatProperties) {
++      if (args->pImageFormatProperties->maxArrayLayers > 1)
++         args->pImageFormatProperties->maxArrayLayers = 1;
++      args->pImageFormatProperties->sampleCounts &= VK_SAMPLE_COUNT_1_BIT;
++   }
+ }
+ 
+ static void
+@@ -825,10 +840,27 @@
+       }
+    }
+ 
++   if (physical_dev->is_metal_export_supported &&
++       args->pImageFormatInfo->tiling == VK_IMAGE_TILING_LINEAR) {
++      VkPhysicalDeviceImageFormatInfo2 *pImageFormatInfo =
++         (VkPhysicalDeviceImageFormatInfo2 *)args->pImageFormatInfo;
++      pImageFormatInfo->usage &= ~VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++   }
++
+    vn_replace_vkGetPhysicalDeviceImageFormatProperties2_args_handle(args);
+    args->ret = vk->GetPhysicalDeviceImageFormatProperties2(
+       args->physicalDevice, args->pImageFormatInfo, args->pImageFormatProperties);
+ 
++   if (args->ret == VK_SUCCESS &&
++       physical_dev->is_metal_export_supported &&
++       args->pImageFormatInfo->tiling == VK_IMAGE_TILING_LINEAR &&
++       args->pImageFormatProperties) {
++      VkImageFormatProperties *props = &args->pImageFormatProperties->imageFormatProperties;
++      if (props->maxArrayLayers > 1)
++         props->maxArrayLayers = 1;
++      props->sampleCounts &= VK_SAMPLE_COUNT_1_BIT;
++   }
++
+    /* emulate handle for dmabuf */
+    if (physical_dev->is_dma_buf_emulated && physical_dev->is_metal_export_supported) {
+       VkExternalImageFormatProperties *img_props = vkr_find_struct(
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -30,6 +30,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
++#include <time.h>
+ #include "pipe/p_shader_tokens.h"
+ 
+ #include "pipe/p_defines.h"
+@@ -124,6 +125,9 @@
+    int sub_ctx_id;
+    struct vrend_resource *res;
+    bool fake_samples_passed;
++   bool fake_timer;
++   uint64_t fake_timer_start_ns;
++   uint64_t fake_timer_result_ns;
+ };
+ 
+ struct global_error_state {
+@@ -1266,6 +1270,24 @@
+                break;
+             }
+          }
++      }
++   }
++   /* ANGLE's Metal backend advertises GL_EXT_disjoint_timer_query but does not
++    * implement GL_TIMESTAMP (QueryMtl::queryCounter is a no-op and
++    * QueryMtl::isResultAvailable leaves *available untouched, so
++    * GL_QUERY_RESULT_AVAILABLE stays 0 forever and stalls any guest waiting on
++    * a GL_TIMESTAMP query). Disable feat_timer_query when GL_TIMESTAMP reports
++    * 0 counter bits or on ANGLE Metal. */
++   if (has_feature(feat_timer_query) && gles_ver > 0) {
++      GLint ts_bits = 0;
++      glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &ts_bits);
++      while (glGetError() != GL_NO_ERROR) {}
++      const char *renderer = (const char *)glGetString(GL_RENDERER);
++      const bool is_angle_metal = renderer && strstr(renderer, "ANGLE") && strstr(renderer, "Metal");
++      if (ts_bits == 0 || is_angle_metal) {
++         clear_feature(feat_timer_query);
++         virgl_info("Disabling feat_timer_query on GLES (GL_TIMESTAMP bits=%d, renderer=%s)\n",
++                    ts_bits, renderer ? renderer : "(null)");
+       }
+    }
+ }
+@@ -11907,9 +11929,9 @@
+ 
+ static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
+ {
+-   GLuint ready;
+-   GLuint passed;
+-   GLuint64 pass64;
++   GLuint ready = 0;
++   GLuint passed = 0;
++   GLuint64 pass64 = 0;
+ 
+    glGetQueryObjectuiv(query_id, GL_QUERY_RESULT_AVAILABLE_ARB, &ready);
+ 
+@@ -11938,17 +11960,30 @@
+    }
+ }
+ 
++
++static uint64_t vrend_monotonic_ns(void)
++{
++   struct timespec ts;
++   if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
++      return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++   return 0;
++}
+ 
+ static bool vrend_check_query(struct vrend_query *query)
+ {
+    struct virgl_host_query_state state;
+    bool ret;
+ 
+-   state.result_size = vrend_is_timer_query(query->gltype) ? 8 : 4;
+-   ret = vrend_get_one_query_result(query->id, state.result_size == 8,
+-         &state.result);
+-   if (ret == false)
+-      return false;
++   if (query->fake_timer) {
++      state.result_size = 8;
++      state.result = query->fake_timer_result_ns;
++   } else {
++      state.result_size = vrend_is_timer_query(query->gltype) ? 8 : 4;
++      ret = vrend_get_one_query_result(query->id, state.result_size == 8,
++            &state.result);
++      if (ret == false)
++         return false;
++   }
+ 
+    /* We got a boolean, but the client wanted the actual number of samples
+     * blow the number up so that the client doesn't think it was just one pixel
+@@ -12147,16 +12182,14 @@
+          err = EINVAL;
+       break;
+    case PIPE_QUERY_TIMESTAMP:
+-      if (has_feature(feat_timer_query))
+-         q->gltype = GL_TIMESTAMP;
+-      else
+-         err = EINVAL;
++      q->gltype = GL_TIMESTAMP;
++      if (!has_feature(feat_timer_query))
++         q->fake_timer = true;
+       break;
+    case PIPE_QUERY_TIME_ELAPSED:
+-      if (has_feature(feat_timer_query))
+-         q->gltype = GL_TIME_ELAPSED;
+-      else
+-         err = EINVAL;
++      q->gltype = GL_TIME_ELAPSED;
++      if (!has_feature(feat_timer_query))
++         q->fake_timer = true;
+       break;
+    case PIPE_QUERY_PRIMITIVES_GENERATED:
+       q->gltype = GL_PRIMITIVES_GENERATED;
+@@ -12199,9 +12232,11 @@
+    }
+ 
+    if (!err) {
+-      glGenQueries(1, &q->id);
++      if (!q->fake_timer)
++         glGenQueries(1, &q->id);
+       if (!vrend_renderer_object_insert(ctx, q, handle, VIRGL_OBJECT_QUERY)) {
+-         glDeleteQueries(1, &q->id);
++         if (!q->fake_timer)
++            glDeleteQueries(1, &q->id);
+          err = ENOMEM;
+       }
+    }
+@@ -12218,7 +12253,8 @@
+ {
+    vrend_resource_reference(&query->res, NULL);
+    list_del(&query->waiting_queries);
+-   glDeleteQueries(1, &query->id);
++   if (!query->fake_timer)
++      glDeleteQueries(1, &query->id);
+    free(query);
+ }
+ 
+@@ -12241,6 +12277,11 @@
+ 
+    list_delinit(&q->waiting_queries);
+ 
++   if (q->fake_timer) {
++      q->fake_timer_start_ns = vrend_monotonic_ns();
++      return 0;
++   }
++
+    if (q->gltype == GL_TIMESTAMP)
+       return 0;
+ 
+@@ -12261,6 +12302,15 @@
+    if (q->index > 0 && !has_feature(feat_transform_feedback3))
+       return EINVAL;
+ 
++   if (q->fake_timer) {
++      uint64_t now = vrend_monotonic_ns();
++      if (q->gltype == GL_TIMESTAMP)
++         q->fake_timer_result_ns = now;
++      else
++         q->fake_timer_result_ns = (now >= q->fake_timer_start_ns) ? (now - q->fake_timer_start_ns) : 0;
++      return 0;
++   }
++
+    if (vrend_is_timer_query(q->gltype)) {
+       if (q->gltype == GL_TIMESTAMP && !has_feature(feat_timer_query)) {
+          report_gles_warn(ctx, GLES_WARN_TIMESTAMP);
+@@ -12344,7 +12394,31 @@
+   else
+      qtype = wait ? GL_QUERY_RESULT : GL_QUERY_RESULT_NO_WAIT;
+ 
+-  if (!q->fake_samples_passed) {
++  if (q->fake_timer) {
++     uint64_t raw = (index == -1) ? 1 : q->fake_timer_result_ns;
++     switch ((enum pipe_query_value_type)result_type) {
++     case PIPE_QUERY_TYPE_I32: {
++        GLint value = (GLint)raw;
++        COPY_QUERY_RESULT_TO_BUFFER(res->gl_id, offset, value, 4, 1);
++        break;
++     }
++     case PIPE_QUERY_TYPE_U32: {
++        GLuint value = (GLuint)raw;
++        COPY_QUERY_RESULT_TO_BUFFER(res->gl_id, offset, value, 4, 1);
++        break;
++     }
++     case PIPE_QUERY_TYPE_I64: {
++        GLint64 value = (GLint64)raw;
++        COPY_QUERY_RESULT_TO_BUFFER(res->gl_id, offset, value, 8, 1);
++        break;
++     }
++     case PIPE_QUERY_TYPE_U64: {
++        GLuint64 value = (GLuint64)raw;
++        COPY_QUERY_RESULT_TO_BUFFER(res->gl_id, offset, value, 8, 1);
++        break;
++     }
++     }
++  } else if (!q->fake_samples_passed) {
+      glBindBuffer(GL_QUERY_BUFFER, res->gl_id);
+      switch ((enum pipe_query_value_type)result_type) {
+      case PIPE_QUERY_TYPE_I32:
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -1310,6 +1310,29 @@
+ 
+    switch (decl->Declaration.File) {
+    case TGSI_FILE_INPUT:
++      if (unlikely(decl->Range.First > decl->Range.Last)) {
++         virgl_error("Wrong range: First (%u) > Last (%u)\n", decl->Range.First, decl->Range.Last);
++         return false;
++      }
++
++      /* GLSL ES forbids declaring vertex shader inputs as arrays (e.g.
++       * `in vec4 in_0[2];`). Expand range declarations (`DCL IN[0..1]`) into
++       * individual attribute slots so each vertex input is emitted as `in_N`. */
++      if (iter->processor.Processor == TGSI_PROCESSOR_VERTEX &&
++          ctx->cfg->use_gles &&
++          decl->Range.First < decl->Range.Last) {
++         for (uint32_t idx = decl->Range.First; idx <= decl->Range.Last; idx++) {
++            struct tgsi_full_declaration sub = *decl;
++            sub.Range.First = idx;
++            sub.Range.Last = idx;
++            sub.Semantic.Index = decl->Semantic.Index + (idx - decl->Range.First);
++            sub.Declaration.Array = 0;
++            if (!iter_declaration(iter, &sub))
++               return false;
++         }
++         return true;
++      }
++
+       for (uint32_t j = 0; j < ctx->num_inputs; j++) {
+          if (ctx->inputs[j].name == decl->Semantic.Name &&
+              ctx->inputs[j].sid == decl->Semantic.Index &&
+@@ -1323,11 +1346,6 @@
+       i = ctx->num_inputs++;
+       if (ctx->num_inputs > ARRAY_SIZE(ctx->inputs)) {
+          virgl_error( "Number of inputs exceeded, max is %zd\n", ARRAY_SIZE(ctx->inputs));
+-         return false;
+-      }
+-
+-      if (unlikely(decl->Range.First > decl->Range.Last)) {
+-         virgl_error("Wrong range: First (%u) > Last (%u)\n", decl->Range.First, decl->Range.Last);
+          return false;
+       }
+ 

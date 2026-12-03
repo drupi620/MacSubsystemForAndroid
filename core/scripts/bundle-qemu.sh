@@ -87,6 +87,7 @@ if [ ! -f "${VIRGL_PREFIX}/lib/libvirglrenderer.1.dylib" ]; then
         patch -d "${VSRC}" -p1 --batch -s -i "${TAP_PATCHES}/${p}"
     done
     patch -d "${VSRC}" -p1 --batch -s -i "${PATCH_DIR}/virglrenderer-macos-venus-fix.patch"
+    patch -d "${VSRC}" -p1 --batch -s -i "${PATCH_DIR}/virglrenderer-macos-app-compat.patch"
     python3 -m venv "${VSRC}/.venv"
     "${VSRC}/.venv/bin/pip" install --quiet pyyaml
     (

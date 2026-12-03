@@ -267,9 +267,10 @@ final class Subsystem: ObservableObject {
 
         let firstBoot = !UserDefaults.standard.bool(forKey: "firstBootDone")
         let approvalTimeout: TimeInterval = configuration.showDisplay ? 600 : 0
+        let hardwareGPU = configuration.hardwareGPU
         Task.detached(priority: .userInitiated) {
             do {
-                let (connection, version, provisioned) = try Self.boot(firstBoot: firstBoot, approvalTimeout: approvalTimeout) { message in
+                let (connection, version, provisioned) = try Self.boot(firstBoot: firstBoot, approvalTimeout: approvalTimeout, hardwareGPU: hardwareGPU) { message in
                     Task { @MainActor in
                         if case .starting = Subsystem.shared.state { Subsystem.shared.setState(.starting(message)) }
                     }
@@ -283,6 +284,7 @@ final class Subsystem: ObservableObject {
 
     /// Connect, wait for Android, and prepare it. Runs off the main thread.
     nonisolated private static func boot(firstBoot: Bool, approvalTimeout: TimeInterval,
+                                         hardwareGPU: Bool,
                                          progress: @escaping @Sendable (String) -> Void) throws -> (ADBConnection, String?, Bool) {
         let key = try ADBKey.shared()
         let deadline = Date().addingTimeInterval(240)
@@ -330,6 +332,7 @@ final class Subsystem: ObservableObject {
         }
         AndroidSetup.applyIdentity(adb)
         AndroidSetup.disableLockScreen(adb)
+        AndroidSetup.applyGraphicsCompat(adb, hardwareGPU: hardwareGPU)
         AndroidSetup.allowInstallingApps(adb)
         progress("Preparing apps…")
         try AndroidSetup.ensureBridge(adb)

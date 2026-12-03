@@ -85,6 +85,18 @@ enum AndroidSetup {
         _ = try? adb.exec("wm dismiss-keyguard", timeout: 10)
     }
 
+    /// Expose OpenGL ES 3.1 (ESSL 3.10) to apps running on virgl over ANGLE Metal.
+    /// Host ANGLE Metal reports OpenGL ES 3.0 to virglrenderer, so Mesa virgl
+    /// defaults to ES 3.0 and apps that ship only ESSL 3.10 shaders (such as
+    /// Minecraft Education) render black. Setting Mesa's non-persistent
+    /// `mesa.gles.version.override` property advertises ES 3.1 while preserving
+    /// real host capability limits; leaving it unset in software mode keeps
+    /// llvmpipe's native ES 3.2 untouched.
+    static func applyGraphicsCompat(_ adb: ADBConnection, hardwareGPU: Bool) {
+        guard hardwareGPU else { return }
+        _ = try? adb.exec("setprop mesa.gles.version.override 3.1", timeout: 10)
+    }
+
     /// Android's device name: Settings › About, Bluetooth and other devices see
     /// "Mac Android Subsystem (MAS)" rather than the virtual machine's model.
     /// Applied on every boot so a rename reaches existing installs too.
