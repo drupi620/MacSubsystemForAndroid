@@ -269,12 +269,12 @@ final class Subsystem: ObservableObject {
         let approvalTimeout: TimeInterval = configuration.showDisplay ? 600 : 0
         Task.detached(priority: .userInitiated) {
             do {
-                let (connection, version) = try Self.boot(firstBoot: firstBoot, approvalTimeout: approvalTimeout) { message in
+                let (connection, version, provisioned) = try Self.boot(firstBoot: firstBoot, approvalTimeout: approvalTimeout) { message in
                     Task { @MainActor in
                         if case .starting = Subsystem.shared.state { Subsystem.shared.setState(.starting(message)) }
                     }
                 }
-                await MainActor.run { Subsystem.shared.didBoot(connection, version: version, firstBoot: firstBoot) }
+                await MainActor.run { Subsystem.shared.didBoot(connection, version: version, provisioned: provisioned) }
             } catch {
                 await MainActor.run { Subsystem.shared.bootFailed(error) }
             }
@@ -283,7 +283,7 @@ final class Subsystem: ObservableObject {
 
     /// Connect, wait for Android, and prepare it. Runs off the main thread.
     nonisolated private static func boot(firstBoot: Bool, approvalTimeout: TimeInterval,
-                                         progress: @escaping @Sendable (String) -> Void) throws -> (ADBConnection, String?) {
+                                         progress: @escaping @Sendable (String) -> Void) throws -> (ADBConnection, String?, Bool) {
         let key = try ADBKey.shared()
         let deadline = Date().addingTimeInterval(240)
         var connection: ADBConnection?
@@ -318,9 +318,15 @@ final class Subsystem: ObservableObject {
         guard let adb = connection else { throw ADBError.closed }
         progress("Starting Android…")
         try AndroidSetup.waitForBoot(adb)
-        if firstBoot {
+        let needsSetup = firstBoot || !AndroidSetup.isProvisioned(adb)
+        var provisioned = !needsSetup
+        if needsSetup {
             progress("Setting up Android for the first time…")
-            AndroidSetup.firstBoot(adb)
+            provisioned = AndroidSetup.firstBoot(adb)
+            if !provisioned {
+                Thread.sleep(forTimeInterval: 2)
+                provisioned = AndroidSetup.firstBoot(adb)
+            }
         }
         AndroidSetup.applyIdentity(adb)
         AndroidSetup.disableLockScreen(adb)
@@ -328,15 +334,15 @@ final class Subsystem: ObservableObject {
         progress("Preparing apps…")
         try AndroidSetup.ensureBridge(adb)
         try AndroidSetup.ensureScrcpyServer(adb)
-        return (adb, AndroidSetup.versionDescription(adb))
+        return (adb, AndroidSetup.versionDescription(adb), provisioned)
     }
 
-    private func didBoot(_ connection: ADBConnection, version: String?, firstBoot: Bool) {
+    private func didBoot(_ connection: ADBConnection, version: String?, provisioned: Bool) {
         guard !stopRequested, case .starting = state else {
             connection.close()
             return
         }
-        if firstBoot { UserDefaults.standard.set(true, forKey: "firstBootDone") }
+        UserDefaults.standard.set(provisioned, forKey: "firstBootDone")
         adb = connection
         connection.onClose = {
             Task { @MainActor in Subsystem.shared.connectionDropped() }

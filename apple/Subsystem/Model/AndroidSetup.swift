@@ -1,7 +1,8 @@
 // Mac Android Subsystem - what happens after Android boots.
 //
 //  1. Wait for sys.boot_completed.
-//  2. First boot only: mark the device as set up (no setup wizard on a display
+//  2. When Android is not yet provisioned (first boot or after replacing the
+//     VM disk): mark the device as set up (no setup wizard on a display
 //     nobody sees), keep it awake, use the Mac's time zone.
 //  3. Install or update the bridge app (bridge.apk): it reports installed apps
 //     with their icons and relays notifications, through a content provider the
@@ -129,7 +130,22 @@ enum AndroidSetup {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func firstBoot(_ adb: ADBConnection) {
+    /// Whether Android reports initial setup as complete (`device_provisioned=1`
+    /// and `user_setup_complete=1`). Without both flags, Android Settings exits
+    /// immediately ("Device is not provisioned") and ActivityTaskManager skips
+    /// resuming tasks.
+    static func isProvisioned(_ adb: ADBConnection) -> Bool {
+        guard let output = try? adb.execString(
+            "settings get global device_provisioned; settings get secure user_setup_complete",
+            timeout: 10) else { return false }
+        let values = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return values == ["1", "1"]
+    }
+
+    @discardableResult
+    static func firstBoot(_ adb: ADBConnection) -> Bool {
         let commands = [
             "settings put global device_provisioned 1",
             "settings put secure user_setup_complete 1",
@@ -143,6 +159,7 @@ enum AndroidSetup {
         for command in commands {
             _ = try? adb.exec(command, timeout: 15)
         }
+        return isProvisioned(adb)
     }
 
     /// Install the bridge when it is missing or older than the one bundled here.
