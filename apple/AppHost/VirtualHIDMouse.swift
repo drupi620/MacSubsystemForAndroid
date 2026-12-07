@@ -84,13 +84,17 @@ final class VirtualHIDMouse {
         0xC0,                   // End Collection (Application)
     ])
 
-    static let buttonLeft: UInt8    = 1 << 0
-    static let buttonRight: UInt8   = 1 << 1
-    static let buttonMiddle: UInt8  = 1 << 2
-    static let buttonBack: UInt8    = 1 << 3
-    static let buttonForward: UInt8 = 1 << 4
+    nonisolated static let buttonLeft: UInt8    = 1 << 0
+    nonisolated static let buttonRight: UInt8   = 1 << 1
+    nonisolated static let buttonMiddle: UInt8  = 1 << 2
+    nonisolated static let buttonBack: UInt8    = 1 << 3
+    nonisolated static let buttonForward: UInt8 = 1 << 4
 
-    let keyboard = VirtualHIDKeyboard()
+    let keyboard: VirtualHIDKeyboard
+
+    init(keyboard: VirtualHIDKeyboard? = nil) {
+        self.keyboard = keyboard ?? VirtualHIDKeyboard()
+    }
 
     weak var session: (any AndroidWindowSession)? {
         didSet {
@@ -136,7 +140,6 @@ final class VirtualHIDMouse {
             setCaptured(true, in: view)
         } else {
             releaseButtonsAndUnlock()
-            keyboard.destroy()
             destroyDevice()
             onStateChange?(enabled, captured)
         }
@@ -170,7 +173,6 @@ final class VirtualHIDMouse {
     func deactivate() {
         let wasActive = enabled || captured || deviceCreated
         releaseButtonsAndUnlock()
-        keyboard.destroy()
         destroyDevice()
         enabled = false
         if wasActive {

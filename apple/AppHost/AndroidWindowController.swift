@@ -18,7 +18,8 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     let icon: NSImage?
     private let displayView = AndroidDisplayView(frame: NSRect(x: 0, y: 0, width: 400, height: 780))
     private let keymapper = TouchKeymapper()
-    private let hidMouse = VirtualHIDMouse()
+    private let hidKeyboard = VirtualHIDKeyboard()
+    private lazy var hidMouse = VirtualHIDMouse(keyboard: hidKeyboard)
     private let keymapOverlay = KeymapOverlayView()
     private let overlay = SplashOverlay()
     private var hidMouseButton: NSButton?
@@ -131,6 +132,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                         self.window?.makeFirstResponder(self.displayView)
                         self.gamepads.session = masSession
                         self.hidMouse.session = masSession
+                        self.hidKeyboard.ensureCreated()
                         if self.window?.isKeyWindow == true { self.gamepads.activate() }
                         return
                     } catch {
@@ -301,6 +303,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                     self.window?.makeFirstResponder(self.displayView)
                     self.gamepads.session = session
                     self.hidMouse.session = session
+                    self.hidKeyboard.ensureCreated()
                     if self.window?.isKeyWindow == true { self.gamepads.activate() }
                     self.watchOrientation()
                 }
@@ -315,6 +318,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         displayView.releasePressedKeys()
         keymapper.suspendForFocusLoss()
         hidMouse.deactivate()
+        hidKeyboard.destroy()
         hidMouse.session = nil
         orientationWatch?.cancel()
         gamepads.session = nil
@@ -355,6 +359,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         displayView.releasePressedKeys()
         keymapper.suspendForFocusLoss()
         hidMouse.deactivate()
+        hidKeyboard.destroy()
         gamepads.deactivate()
         isClosing = true
         orientationWatch?.cancel()
@@ -523,6 +528,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     private func setupKeymapper() {
         displayView.keymapper = keymapper
         displayView.hidMouse = hidMouse
+        displayView.hidKeyboard = hidKeyboard
         keymapOverlay.keymapper = keymapper
         keymapper.configure(frameSize: displayView.frameSize) { [weak self] action, x, y, pointer, pressure in
             self?.session?.injectTouch(action, x: x, y: y, pointer: pointer,

@@ -97,6 +97,28 @@ enum AndroidSetup {
         _ = try? adb.exec("setprop mesa.gles.version.override 3.1", timeout: 10)
     }
 
+    /// Configure Android InputReader IDC overrides for our UHID virtual keyboard
+    /// (`18d1:4ee7`) and virtual mouse (`18d1:4ee8`).
+    ///
+    /// `mas-windowd` creates UHID devices with `BUS_VIRTUAL`, which Android's
+    /// EventHub treats as internal (`IsExternal: false`) by default. An internal
+    /// keyboard enables `OrientationAware: true`, which binds `KeyboardInputMapper`
+    /// to `ViewportType::INTERNAL` (Display 0) — hardcoding `displayId = 0` on
+    /// every key event and keeping virtual displays at `-keyb/v/h`
+    /// (`hasHardwareKeyboard() == false`). Marking both devices external and
+    /// non-orientation-aware routes key events to the currently focused virtual
+    /// display (`displayId = -1` -> `FocusedDisplayId`) and exposes `qwerty/v/v`
+    /// to games such as Minecraft Education.
+    static func installVirtualHIDConfigs(_ adb: ADBConnection) {
+        let script = """
+            mkdir -p /data/system/devices/idc && \
+            printf 'device.internal = 0\\nkeyboard.orientationAware = 0\\n' > /data/system/devices/idc/Vendor_18d1_Product_4ee7.idc && \
+            printf 'device.internal = 0\\ncursor.orientationAware = 0\\n' > /data/system/devices/idc/Vendor_18d1_Product_4ee8.idc && \
+            chmod 755 /data/system/devices /data/system/devices/idc && \
+            chmod 644 /data/system/devices/idc/Vendor_18d1_Product_4ee7.idc /data/system/devices/idc/Vendor_18d1_Product_4ee8.idc
+            """
+        _ = try? adb.exec(script, timeout: 10)
+    }
     /// Android's device name: Settings › About, Bluetooth and other devices see
     /// "Mac Android Subsystem (MAS)" rather than the virtual machine's model.
     /// Applied on every boot so a rename reaches existing installs too.

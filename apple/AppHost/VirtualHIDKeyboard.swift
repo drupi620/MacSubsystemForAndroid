@@ -160,6 +160,8 @@ final class VirtualHIDKeyboard {
         guard deviceCreated else { return false }
         let code = Int(event.keyCode)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Do not forward modifiers that are part of macOS Command shortcuts (e.g. ⌘⇧M).
+        if flags.contains(.command) && modifiers == 0 { return false }
 
         let prevModifiers = modifiers
         switch code {
@@ -221,7 +223,7 @@ final class VirtualHIDKeyboard {
         return macKeyCodeToHIDUsage[Int(event.keyCode)]
     }
 
-    private static let macKeyCodeToHIDUsage: [Int: UInt8] = [
+    nonisolated private static let macKeyCodeToHIDUsage: [Int: UInt8] = [
         // Letters (fallback if charactersIgnoringModifiers is non-ASCII)
         kVK_ANSI_A: 0x04, kVK_ANSI_B: 0x05, kVK_ANSI_C: 0x06, kVK_ANSI_D: 0x07,
         kVK_ANSI_E: 0x08, kVK_ANSI_F: 0x09, kVK_ANSI_G: 0x0A, kVK_ANSI_H: 0x0B,
