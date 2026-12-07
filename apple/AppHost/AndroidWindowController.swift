@@ -450,6 +450,14 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func goBack(_ sender: Any?) {
+        // Release any active cursor capture before sending Android Back so the
+        // Mac cursor can never become trapped if Back closes/backgrounds the app.
+        if hidMouse.captured {
+            hidMouse.setCaptured(false)
+        }
+        if keymapper.aimLocked {
+            keymapper.setAimLocked(false, in: displayView)
+        }
         session?.injectKey(.down, keycode: AndroidKeys.back)
         session?.injectKey(.up, keycode: AndroidKeys.back)
     }
@@ -539,7 +547,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
             if captured { self.displayView.releasePressedKeys() }
             self.updateGameControlsButtons()
             if enabled && captured {
-                self.keymapOverlay.showToast("Virtual Mouse & Keyboard On · Press ⌃⌥ or ⌘⇧M to release cursor")
+                self.keymapOverlay.showToast("Virtual Mouse On · Press Esc, ⌃⌥, or ⌘⇧M to release cursor")
             } else if enabled {
                 self.keymapOverlay.showToast("Cursor Released · Click window to capture or ⌘⇧M to turn off")
             } else {
@@ -609,7 +617,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         mouse.bezelStyle = .texturedRounded
         mouse.isBordered = false
         mouse.refusesFirstResponder = true
-        mouse.toolTip = "Virtual HID Mouse (⌘⇧M · ⌃⌥ to release cursor)"
+        mouse.toolTip = "Virtual HID Mouse (⌘⇧M · Esc or ⌃⌥ to release cursor)"
 
         let fps = NSButton(image: NSImage(systemSymbolName: "scope", accessibilityDescription: "FPS Game Controls")!,
                            target: self, action: #selector(toggleGameControls(_:)))

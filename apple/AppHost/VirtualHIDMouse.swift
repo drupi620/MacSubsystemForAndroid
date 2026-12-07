@@ -185,6 +185,14 @@ final class VirtualHIDMouse {
     /// Returns true if the `keyDown` event was consumed by the companion UHID keyboard.
     func handleKeyDown(_ event: NSEvent) -> Bool {
         guard enabled, captured else { return false }
+        // Escape always releases cursor capture immediately so the Mac cursor
+        // can never become trapped (matching FPS Game Controls behavior).
+        if Int(event.keyCode) == kVK_Escape {
+            if !event.isARepeat {
+                setCaptured(false)
+            }
+            return true
+        }
         return keyboard.handleKeyDown(event)
     }
 
