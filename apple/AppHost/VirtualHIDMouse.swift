@@ -90,8 +90,11 @@ final class VirtualHIDMouse {
     static let buttonBack: UInt8    = 1 << 3
     static let buttonForward: UInt8 = 1 << 4
 
+    let keyboard = VirtualHIDKeyboard()
+
     weak var session: (any AndroidWindowSession)? {
         didSet {
+            keyboard.session = session
             if session == nil {
                 deviceCreated = false
                 buttons = 0
@@ -129,9 +132,11 @@ final class VirtualHIDMouse {
         enabled = enable
         if enable {
             ensureDeviceCreated()
+            keyboard.ensureCreated()
             setCaptured(true, in: view)
         } else {
             releaseButtonsAndUnlock()
+            keyboard.destroy()
             destroyDevice()
             onStateChange?(enabled, captured)
         }
@@ -143,6 +148,7 @@ final class VirtualHIDMouse {
         guard capture != captured else { return }
         if capture {
             ensureDeviceCreated()
+            keyboard.ensureCreated()
             captured = true
             resetAccumulators()
             focusVirtualDisplay(in: view)
@@ -164,6 +170,7 @@ final class VirtualHIDMouse {
     func deactivate() {
         let wasActive = enabled || captured || deviceCreated
         releaseButtonsAndUnlock()
+        keyboard.destroy()
         destroyDevice()
         enabled = false
         if wasActive {
@@ -173,7 +180,20 @@ final class VirtualHIDMouse {
 
     // MARK: - Input Routing (called from AndroidDisplayView)
 
-    /// Returns true if the flagsChanged event triggered the ⌃⌥ cursor-release chord.
+    /// Returns true if the `keyDown` event was consumed by the companion UHID keyboard.
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard enabled, captured else { return false }
+        return keyboard.handleKeyDown(event)
+    }
+
+    /// Returns true if the `keyUp` event was consumed by the companion UHID keyboard.
+    func handleKeyUp(_ event: NSEvent) -> Bool {
+        guard enabled else { return false }
+        return keyboard.handleKeyUp(event)
+    }
+
+    /// Handles `flagsChanged`: releases cursor capture on ⌃⌥, otherwise forwards
+    /// Shift / Control / Option to the companion UHID keyboard while captured.
     func handleFlagsChanged(_ event: NSEvent) -> Bool {
         guard captured else { return false }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -181,7 +201,7 @@ final class VirtualHIDMouse {
             setCaptured(false)
             return true
         }
-        return false
+        return keyboard.handleFlagsChanged(event)
     }
 
     /// Returns true if the mouse down event was consumed by Virtual Mouse.
@@ -324,6 +344,7 @@ final class VirtualHIDMouse {
     }
 
     private func releaseButtonsAndUnlock() {
+        keyboard.releaseAllKeys()
         if buttons != 0 {
             buttons = 0
             sendReport(dx: 0, dy: 0, vWheel: 0, hWheel: 0)

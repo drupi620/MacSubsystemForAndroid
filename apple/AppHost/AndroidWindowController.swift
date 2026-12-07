@@ -530,9 +530,10 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         }
         hidMouse.onStateChange = { [weak self] enabled, captured in
             guard let self else { return }
+            if captured { self.displayView.releasePressedKeys() }
             self.updateGameControlsButtons()
             if enabled && captured {
-                self.keymapOverlay.showToast("Virtual Mouse On · Press ⌃⌥ or ⌘⇧M to release cursor")
+                self.keymapOverlay.showToast("Virtual Mouse & Keyboard On · Press ⌃⌥ or ⌘⇧M to release cursor")
             } else if enabled {
                 self.keymapOverlay.showToast("Cursor Released · Click window to capture or ⌘⇧M to turn off")
             } else {
