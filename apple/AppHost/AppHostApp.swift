@@ -79,6 +79,8 @@ final class AppHostDelegate: NSObject, NSApplicationDelegate {
         let rotate = viewMenu.addItem(withTitle: "Rotate Window", action: #selector(AndroidWindowController.rotateWindow(_:)), keyEquivalent: "r")
         rotate.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(.separator())
+        let virtualMouse = viewMenu.addItem(withTitle: "Virtual Mouse (HID)", action: #selector(AndroidWindowController.toggleVirtualMouse(_:)), keyEquivalent: "m")
+        virtualMouse.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Game Controls (FPS Mode)", action: #selector(AndroidWindowController.toggleGameControls(_:)), keyEquivalent: "g")
         let editControls = viewMenu.addItem(withTitle: "Edit Game Controls…", action: #selector(AndroidWindowController.editGameControls(_:)), keyEquivalent: "g")
         editControls.keyEquivalentModifierMask = [.command, .shift]

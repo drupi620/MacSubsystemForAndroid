@@ -18,8 +18,10 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     let icon: NSImage?
     private let displayView = AndroidDisplayView(frame: NSRect(x: 0, y: 0, width: 400, height: 780))
     private let keymapper = TouchKeymapper()
+    private let hidMouse = VirtualHIDMouse()
     private let keymapOverlay = KeymapOverlayView()
     private let overlay = SplashOverlay()
+    private var hidMouseButton: NSButton?
     private var fpsButton: NSButton?
     private var editControlsButton: NSButton?
     private var connection: ADBConnection?
@@ -128,6 +130,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                         self.lastSentSize = self.displayView.pixelSize
                         self.window?.makeFirstResponder(self.displayView)
                         self.gamepads.session = masSession
+                        self.hidMouse.session = masSession
                         if self.window?.isKeyWindow == true { self.gamepads.activate() }
                         return
                     } catch {
@@ -297,6 +300,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                     self.lastSentSize = self.displayView.pixelSize
                     self.window?.makeFirstResponder(self.displayView)
                     self.gamepads.session = session
+                    self.hidMouse.session = session
                     if self.window?.isKeyWindow == true { self.gamepads.activate() }
                     self.watchOrientation()
                 }
@@ -310,6 +314,8 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         guard !isClosing else { return }
         displayView.releasePressedKeys()
         keymapper.suspendForFocusLoss()
+        hidMouse.deactivate()
+        hidMouse.session = nil
         orientationWatch?.cancel()
         gamepads.session = nil
         session = nil
@@ -332,6 +338,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         displayView.releasePressedKeys()
         keymapper.suspendForFocusLoss()
+        hidMouse.suspendForFocusLoss()
         gamepads.deactivate()
     }
 
@@ -347,6 +354,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         displayView.releasePressedKeys()
         keymapper.suspendForFocusLoss()
+        hidMouse.deactivate()
         gamepads.deactivate()
         isClosing = true
         orientationWatch?.cancel()
@@ -463,7 +471,28 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         session?.startApp("+\(app.package)") // "+" force-stops the app first
     }
 
+    @objc func toggleVirtualMouse(_ sender: Any?) {
+        if keymapOverlay.isEditing {
+            keymapOverlay.isEditing = false
+        }
+        if keymapper.enabled {
+            keymapper.setEnabled(false)
+        }
+        window?.makeFirstResponder(displayView)
+        if !hidMouse.enabled {
+            hidMouse.setEnabled(true, captureIn: displayView)
+        } else if !hidMouse.captured {
+            hidMouse.setCaptured(true, in: displayView)
+        } else {
+            hidMouse.setEnabled(false)
+        }
+        updateGameControlsButtons()
+    }
+
     @objc func toggleGameControls(_ sender: Any?) {
+        if hidMouse.enabled {
+            hidMouse.setEnabled(false)
+        }
         if keymapOverlay.isEditing {
             keymapOverlay.isEditing = false
             updateGameControlsButtons()
@@ -481,6 +510,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     @objc func editGameControls(_ sender: Any?) {
         let nextEditing = !keymapOverlay.isEditing
         if nextEditing {
+            if hidMouse.enabled { hidMouse.setEnabled(false) }
             keymapper.setAimLocked(false, in: displayView)
         }
         keymapOverlay.isEditing = nextEditing
@@ -492,10 +522,22 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
 
     private func setupKeymapper() {
         displayView.keymapper = keymapper
+        displayView.hidMouse = hidMouse
         keymapOverlay.keymapper = keymapper
         keymapper.configure(frameSize: displayView.frameSize) { [weak self] action, x, y, pointer, pressure in
             self?.session?.injectTouch(action, x: x, y: y, pointer: pointer,
                                        pressure: pressure, actionButton: 0, buttons: 0)
+        }
+        hidMouse.onStateChange = { [weak self] enabled, captured in
+            guard let self else { return }
+            self.updateGameControlsButtons()
+            if enabled && captured {
+                self.keymapOverlay.showToast("Virtual Mouse On · Press ⌃⌥ or ⌘⇧M to release cursor")
+            } else if enabled {
+                self.keymapOverlay.showToast("Cursor Released · Click window to capture or ⌘⇧M to turn off")
+            } else {
+                self.keymapOverlay.showToast("Virtual Mouse Off", duration: 1.6)
+            }
         }
         keymapper.onStateChange = { [weak self] enabled, aimLocked in
             guard let self else { return }
@@ -517,6 +559,15 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func updateGameControlsButtons() {
+        if let hidMouseButton {
+            if hidMouse.enabled && hidMouse.captured {
+                hidMouseButton.contentTintColor = NSColor(calibratedRed: 0x3D / 255.0, green: 0xDC / 255.0, blue: 0x84 / 255.0, alpha: 1)
+            } else if hidMouse.enabled {
+                hidMouseButton.contentTintColor = .controlAccentColor
+            } else {
+                hidMouseButton.contentTintColor = nil
+            }
+        }
         if let fpsButton {
             if keymapper.enabled && keymapper.aimLocked {
                 fpsButton.contentTintColor = NSColor(calibratedRed: 0x3D / 255.0, green: 0xDC / 255.0, blue: 0x84 / 255.0, alpha: 1)
@@ -546,6 +597,13 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func addGameControlsButtons(to window: NSWindow) {
+        let mouse = NSButton(image: NSImage(systemSymbolName: "computermouse", accessibilityDescription: "Virtual HID Mouse")!,
+                             target: self, action: #selector(toggleVirtualMouse(_:)))
+        mouse.bezelStyle = .texturedRounded
+        mouse.isBordered = false
+        mouse.refusesFirstResponder = true
+        mouse.toolTip = "Virtual HID Mouse (⌘⇧M · ⌃⌥ to release cursor)"
+
         let fps = NSButton(image: NSImage(systemSymbolName: "scope", accessibilityDescription: "FPS Game Controls")!,
                            target: self, action: #selector(toggleGameControls(_:)))
         fps.bezelStyle = .texturedRounded
@@ -560,14 +618,17 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         edit.refusesFirstResponder = true
         edit.toolTip = "Edit Game Controls Layout (⌘⇧G)"
 
+        self.hidMouseButton = mouse
         self.fpsButton = fps
         self.editControlsButton = edit
 
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .trailing
-        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 62, height: 28))
-        fps.frame = NSRect(x: 2, y: 2, width: 26, height: 24)
-        edit.frame = NSRect(x: 32, y: 2, width: 26, height: 24)
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 92, height: 28))
+        mouse.frame = NSRect(x: 2, y: 2, width: 26, height: 24)
+        fps.frame = NSRect(x: 32, y: 2, width: 26, height: 24)
+        edit.frame = NSRect(x: 62, y: 2, width: 26, height: 24)
+        holder.addSubview(mouse)
         holder.addSubview(fps)
         holder.addSubview(edit)
         accessory.view = holder

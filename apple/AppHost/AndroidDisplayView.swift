@@ -15,6 +15,7 @@ import AVFoundation
 final class AndroidDisplayView: NSView {
     weak var session: (any AndroidWindowSession)?
     var keymapper: TouchKeymapper?
+    var hidMouse: VirtualHIDMouse?
     /// Size of the Android frame in pixels; input coordinates are scaled to it.
     var frameSize = CGSize(width: 1, height: 1) {
         didSet { keymapper?.updateFrameSize(frameSize) }
@@ -160,6 +161,7 @@ final class AndroidDisplayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if hidMouse?.handleMouseDown(button: VirtualHIDMouse.buttonLeft, in: self) == true { return }
         if keymapper?.handleMouseDown(right: false) == true { return }
         guard let (x, y) = androidPoint(event) else { return }
         primaryDown = true
@@ -168,6 +170,7 @@ final class AndroidDisplayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if hidMouse?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         if keymapper?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         guard primaryDown, let (x, y) = androidPoint(event) else { return }
         session?.injectTouch(.move, x: x, y: y, pointer: ScrcpySession.pointerGenericFinger,
@@ -175,6 +178,7 @@ final class AndroidDisplayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if hidMouse?.handleMouseUp(button: VirtualHIDMouse.buttonLeft) == true { return }
         if keymapper?.handleMouseUp(right: false) == true { return }
         guard primaryDown else { return }
         primaryDown = false
@@ -185,6 +189,7 @@ final class AndroidDisplayView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if hidMouse?.handleMouseDown(button: VirtualHIDMouse.buttonRight, in: self) == true { return }
         if keymapper?.handleMouseDown(right: true) == true { return }
         guard let (x, y) = androidPoint(event) else { return }
         buttons |= ScrcpySession.buttonSecondary
@@ -192,29 +197,51 @@ final class AndroidDisplayView: NSView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if hidMouse?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         if keymapper?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         super.rightMouseDragged(with: event)
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if hidMouse?.handleMouseUp(button: VirtualHIDMouse.buttonRight) == true { return }
         if keymapper?.handleMouseUp(right: true) == true { return }
         guard let (x, y) = androidPoint(event) else { return }
         buttons &= ~ScrcpySession.buttonSecondary
         session?.injectTouch(.up, x: x, y: y, actionButton: ScrcpySession.buttonSecondary, buttons: buttons)
     }
 
+    override func otherMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        if let mask = VirtualHIDMouse.hidButtonMask(forButtonNumber: event.buttonNumber),
+           hidMouse?.handleMouseDown(button: mask, in: self) == true {
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
     override func otherMouseDragged(with event: NSEvent) {
+        if hidMouse?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         if keymapper?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         super.otherMouseDragged(with: event)
     }
 
+    override func otherMouseUp(with event: NSEvent) {
+        if let mask = VirtualHIDMouse.hidButtonMask(forButtonNumber: event.buttonNumber),
+           hidMouse?.handleMouseUp(button: mask) == true {
+            return
+        }
+        super.otherMouseUp(with: event)
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        if hidMouse?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         if keymapper?.handleMouseDelta(dx: event.deltaX, dy: event.deltaY) == true { return }
         guard !primaryDown, buttons == 0, let (x, y) = androidPoint(event) else { return }
         session?.injectTouch(.hoverMove, x: x, y: y, pressure: 0)
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if hidMouse?.handleScrollWheel(event) == true { return }
         guard keymapper?.aimLocked != true else { return }
         guard let (x, y) = androidPoint(event) else { return }
         // Trackpads report precise point deltas; wheels report lines.
@@ -255,6 +282,11 @@ final class AndroidDisplayView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        if hidMouse?.handleFlagsChanged(event) == true {
+            releasePressedKeys()
+            super.flagsChanged(with: event)
+            return
+        }
         keymapper?.handleFlagsChanged(event)
         if keymapper?.aimLocked != true, let mod = AndroidKeys.modifierKeys[Int(event.keyCode)] {
             let meta = AndroidKeys.metaState(event.modifierFlags)
