@@ -786,11 +786,15 @@ void C2MasVideoEnc::handleEncodedBitstream(mas::codec2::VTEncodedOutputPacket&& 
     const int64_t out_pts = pkt.pts_us;
     const bool out_eos = pending->is_eos;
     const bool is_keyframe = (pkt.flags & VT_FLAG_KEYFRAME) != 0;
+    if (is_keyframe && out_buffer) {
+        out_buffer->setInfo(
+            std::make_shared<C2StreamPictureTypeInfo::output>(0u, C2Config::SYNC_FRAME));
+    }
 
     finish(pending->frame_index,
            [out_buffer = std::move(out_buffer),
             csd = std::move(csd_to_attach),
-            out_pts, out_eos, is_keyframe](const std::unique_ptr<C2Work>& work) {
+            out_pts, out_eos](const std::unique_ptr<C2Work>& work) {
                auto& worklet = work->worklets.front();
                worklet->output.flags = out_eos ? C2FrameData::FLAG_END_OF_STREAM
                                                : static_cast<C2FrameData::flags_t>(0);
@@ -805,10 +809,6 @@ void C2MasVideoEnc::handleEncodedBitstream(mas::codec2::VTEncodedOutputPacket&& 
                        std::memcpy(init_data->m.value, csd.data(), csd.size());
                        worklet->output.configUpdate.push_back(std::move(init_data));
                    }
-               }
-               if (is_keyframe) {
-                   worklet->output.configUpdate.push_back(
-                       C2Param::Copy(C2StreamPictureTypeInfo::output(0u, C2Config::SYNC_FRAME)));
                }
                work->workletsProcessed = 1u;
                work->result = C2_OK;
