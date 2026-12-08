@@ -1,7 +1,8 @@
 // Mac Android Subsystem - what happens after Android boots.
 //
 //  1. Wait for sys.boot_completed.
-//  2. First boot only: mark the device as set up (no setup wizard on a display
+//  2. When Android is not yet provisioned (first boot or after replacing the
+//     VM disk): mark the device as set up (no setup wizard on a display
 //     nobody sees), keep it awake, use the Mac's time zone.
 //  3. Install or update the bridge app (bridge.apk): it reports installed apps
 //     with their icons and relays notifications, through a content provider the
@@ -84,6 +85,18 @@ enum AndroidSetup {
         _ = try? adb.exec("wm dismiss-keyguard", timeout: 10)
     }
 
+    /// Expose OpenGL ES 3.1 (ESSL 3.10) to apps running on virgl over ANGLE Metal.
+    /// Host ANGLE Metal reports OpenGL ES 3.0 to virglrenderer, so Mesa virgl
+    /// defaults to ES 3.0 and apps that ship only ESSL 3.10 shaders (such as
+    /// Minecraft Education) render black. Setting Mesa's non-persistent
+    /// `mesa.gles.version.override` property advertises ES 3.1 while preserving
+    /// real host capability limits; leaving it unset in software mode keeps
+    /// llvmpipe's native ES 3.2 untouched.
+    static func applyGraphicsCompat(_ adb: ADBConnection, hardwareGPU: Bool) {
+        guard hardwareGPU else { return }
+        _ = try? adb.exec("setprop mesa.gles.version.override 3.1", timeout: 10)
+    }
+
     /// Android's device name: Settings › About, Bluetooth and other devices see
     /// "Mac Android Subsystem (MAS)" rather than the virtual machine's model.
     /// Applied on every boot so a rename reaches existing installs too.
@@ -129,7 +142,22 @@ enum AndroidSetup {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func firstBoot(_ adb: ADBConnection) {
+    /// Whether Android reports initial setup as complete (`device_provisioned=1`
+    /// and `user_setup_complete=1`). Without both flags, Android Settings exits
+    /// immediately ("Device is not provisioned") and ActivityTaskManager skips
+    /// resuming tasks.
+    static func isProvisioned(_ adb: ADBConnection) -> Bool {
+        guard let output = try? adb.execString(
+            "settings get global device_provisioned; settings get secure user_setup_complete",
+            timeout: 10) else { return false }
+        let values = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return values == ["1", "1"]
+    }
+
+    @discardableResult
+    static func firstBoot(_ adb: ADBConnection) -> Bool {
         let commands = [
             "settings put global device_provisioned 1",
             "settings put secure user_setup_complete 1",
@@ -143,6 +171,7 @@ enum AndroidSetup {
         for command in commands {
             _ = try? adb.exec(command, timeout: 15)
         }
+        return isProvisioned(adb)
     }
 
     /// Install the bridge when it is missing or older than the one bundled here.

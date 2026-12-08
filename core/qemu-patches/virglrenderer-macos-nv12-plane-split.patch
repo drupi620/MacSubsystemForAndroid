@@ -1,0 +1,415 @@
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -124,6 +124,17 @@
+    struct list_head head;
+    bool is_imported;
+    bool bgra_swizzled;
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++   /* Emulated NV12 (R8_UNORM W x (H*3/2)) and YV12/I420 (R8_UNORM W x (2*H))
++    * from minigbm when host GBM is unavailable: split into separate GL_R8 / GL_RG8
++    * plane textures so Mesa GL_TEXTURE_EXTERNAL_OES YUV shaders sample each plane cleanly. */
++   bool is_emulated_nv12;
++   bool is_emulated_yuv420;
++   bool nv12_planes_dirty;
++   GLuint nv12_y_gl_id;
++   GLuint nv12_uv_gl_id;
++   GLuint yuv_p2_gl_id;
++#endif
+ };
+ 
+ #define VIRGL_TEXTURE_NEED_SWIZZLE        (1 << 0)
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -2796,6 +2796,21 @@
+    }
+ 
+    view->srgb_decode = GL_DECODE_EXT;
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++   /* Detect minigbm's emulated NV12 layout (single R8_UNORM W x (H*3/2) 2D texture)
++    * when Mesa creates the chroma sampler view (R8G8_UNORM) on it. */
++   if (res->base.format == VIRGL_FORMAT_R8_UNORM &&
++       view->format == VIRGL_FORMAT_R8G8_UNORM &&
++       res->target == GL_TEXTURE_2D &&
++       res->base.nr_samples <= 1 &&
++       res->base.width0 >= 2 && (res->base.width0 % 2) == 0 &&
++       res->base.height0 >= 3 && (res->base.height0 % 3) == 0) {
++      if (!res->is_emulated_nv12) {
++         res->is_emulated_nv12 = true;
++         res->nv12_planes_dirty = true;
++      }
++   }
++#endif
+    if (view->format != view->texture->base.format) {
+       if (util_format_is_srgb(view->texture->base.format) &&
+           !util_format_is_srgb(view->format))
+@@ -5351,9 +5366,231 @@
+       }
+ 
+       ctx->sub->vbo_dirty = false;
++   }
++}
++
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++static void vrend_nv12_sync_planes(struct vrend_resource *res)
++{
++   if (!res->is_emulated_nv12 || !res->nv12_planes_dirty)
++      return;
++
++   const uint32_t w = res->base.width0;
++   const uint32_t h = res->base.height0;
++   const uint32_t y_h = (h * 2) / 3;
++   const uint32_t uv_h = h / 3;
++   const uint32_t uv_w = w / 2;
++   const size_t y_bytes = (size_t)w * (size_t)y_h;
++   const size_t total_bytes = (size_t)w * (size_t)h;
++
++   if (!res->iov || res->num_iovs == 0 ||
++       vrend_get_iovec_size(res->iov, res->num_iovs) < total_bytes) {
++      return;
++   }
++
++   char *buf = malloc(total_bytes);
++   if (!buf)
++      return;
++
++   vrend_read_from_iovec(res->iov, res->num_iovs, 0, buf, total_bytes);
++
++   GLint prev_active = GL_TEXTURE0;
++   GLint prev_unpack_align = 4;
++   GLint prev_unpack_row_len = 0;
++   GLint prev_unpack_skip_rows = 0;
++   GLint prev_unpack_skip_pixels = 0;
++   GLint prev_unpack_buf = 0;
++   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
++   glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack_align);
++   glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_unpack_row_len);
++   glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_unpack_skip_rows);
++   glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_unpack_skip_pixels);
++   glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_unpack_buf);
++
++   glActiveTexture(GL_TEXTURE0 + vrend_state.max_texture_units - 1);
++   if (prev_unpack_buf)
++      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++   glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
++   glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
++
++   if (!res->nv12_y_gl_id) {
++      glGenTextures(1, &res->nv12_y_gl_id);
++      glBindTexture(GL_TEXTURE_2D, res->nv12_y_gl_id);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)w, (GLsizei)y_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf);
++   } else {
++      glBindTexture(GL_TEXTURE_2D, res->nv12_y_gl_id);
++      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)y_h,
++                      GL_RED, GL_UNSIGNED_BYTE, buf);
++   }
++
++   if (!res->nv12_uv_gl_id) {
++      glGenTextures(1, &res->nv12_uv_gl_id);
++      glBindTexture(GL_TEXTURE_2D, res->nv12_uv_gl_id);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, (GLsizei)uv_w, (GLsizei)uv_h, 0,
++                   GL_RG, GL_UNSIGNED_BYTE, buf + y_bytes);
++   } else {
++      glBindTexture(GL_TEXTURE_2D, res->nv12_uv_gl_id);
++      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)uv_w, (GLsizei)uv_h,
++                      GL_RG, GL_UNSIGNED_BYTE, buf + y_bytes);
+    }
++
++   glBindTexture(GL_TEXTURE_2D, 0);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack_align);
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_unpack_row_len);
++   glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_unpack_skip_rows);
++   glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_unpack_skip_pixels);
++   if (prev_unpack_buf)
++      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prev_unpack_buf);
++   glActiveTexture(prev_active);
++
++   free(buf);
++   res->nv12_planes_dirty = false;
+ }
+ 
++static void vrend_yuv420_sync_planes(struct vrend_resource *res)
++{
++   if (!res->is_emulated_yuv420 || !res->nv12_planes_dirty)
++      return;
++
++   const uint32_t w = res->base.width0;
++   const uint32_t h = res->base.height0;
++   const size_t total_bytes = (size_t)w * (size_t)h;
++
++   if (!res->iov || res->num_iovs == 0 ||
++       vrend_get_iovec_size(res->iov, res->num_iovs) < total_bytes) {
++      return;
++   }
++
++   char *buf = malloc(total_bytes);
++   if (!buf)
++      return;
++
++   vrend_read_from_iovec(res->iov, res->num_iovs, 0, buf, total_bytes);
++
++   /* Determine whether minigbm laid out 3-plane YV12/I420 (always h = 2*H) with:
++    *  (A) strided chroma: c_stride = w (right half of rows h/2..5h/8 is zero)
++    *  (B) packed chroma:  c_stride = w/2 (right half of rows h/2..5h/8 is non-zero) */
++   const uint32_t y_h = h / 2;
++   const uint32_t uv_h = h / 4;
++   const uint32_t uv_w = w / 2;
++   bool right_half_nonzero = false;
++   {
++      const uint32_t probe_row0 = y_h + (uv_h / 8);
++      const uint32_t probe_row1 = y_h + (uv_h / 4);
++      for (uint32_t r = probe_row0; r <= probe_row1 && !right_half_nonzero; r += 4) {
++         const uint8_t *row_ptr = (const uint8_t *)buf + (size_t)r * (size_t)w;
++         for (uint32_t x = uv_w + 4; x + 4 < w; x += 8) {
++            if (row_ptr[x] != 0) {
++               right_half_nonzero = true;
++               break;
++            }
++         }
++      }
++   }
++
++   const size_t y_bytes = (size_t)w * (size_t)y_h;
++   const GLint chroma_row_len = right_half_nonzero ? 0 : (GLint)w;
++   const size_t p1_bytes = (size_t)w * (size_t)uv_h;
++
++   GLint prev_active = GL_TEXTURE0;
++   GLint prev_unpack_align = 4;
++   GLint prev_unpack_row_len = 0;
++   GLint prev_unpack_skip_rows = 0;
++   GLint prev_unpack_skip_pixels = 0;
++   GLint prev_unpack_buf = 0;
++   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
++   glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack_align);
++   glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_unpack_row_len);
++   glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_unpack_skip_rows);
++   glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_unpack_skip_pixels);
++   glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_unpack_buf);
++
++   glActiveTexture(GL_TEXTURE0 + vrend_state.max_texture_units - 1);
++   if (prev_unpack_buf)
++      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++   glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
++   glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
++
++   /* Plane 0: Y (w x y_h, stride w) */
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++   if (!res->nv12_y_gl_id) {
++      glGenTextures(1, &res->nv12_y_gl_id);
++      glBindTexture(GL_TEXTURE_2D, res->nv12_y_gl_id);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)w, (GLsizei)y_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf);
++   } else {
++      glBindTexture(GL_TEXTURE_2D, res->nv12_y_gl_id);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)w, (GLsizei)y_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf);
++   }
++
++   /* Planes 1 & 2: V/U (uv_w x uv_h) */
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, chroma_row_len);
++   if (!res->nv12_uv_gl_id) {
++      glGenTextures(1, &res->nv12_uv_gl_id);
++      glBindTexture(GL_TEXTURE_2D, res->nv12_uv_gl_id);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)uv_w, (GLsizei)uv_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf + y_bytes);
++   } else {
++      glBindTexture(GL_TEXTURE_2D, res->nv12_uv_gl_id);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)uv_w, (GLsizei)uv_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf + y_bytes);
++   }
++
++   if (!res->yuv_p2_gl_id) {
++      glGenTextures(1, &res->yuv_p2_gl_id);
++      glBindTexture(GL_TEXTURE_2D, res->yuv_p2_gl_id);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)uv_w, (GLsizei)uv_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf + y_bytes + p1_bytes);
++   } else {
++      glBindTexture(GL_TEXTURE_2D, res->yuv_p2_gl_id);
++      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)uv_w, (GLsizei)uv_h, 0,
++                   GL_RED, GL_UNSIGNED_BYTE, buf + y_bytes + p1_bytes);
++   }
++
++   glBindTexture(GL_TEXTURE_2D, 0);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack_align);
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_unpack_row_len);
++   glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_unpack_skip_rows);
++   glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_unpack_skip_pixels);
++   if (prev_unpack_buf)
++      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prev_unpack_buf);
++   glActiveTexture(prev_active);
++
++   free(buf);
++   res->nv12_planes_dirty = false;
++}
++#endif
++
+ static GLuint vrend_draw_bind_samplers_shader(struct vrend_sub_context *sub_ctx,
+                                               int shader_type,
+                                               GLuint next_sampler_id)
+@@ -5364,11 +5601,72 @@
+    int sampler_index = 0;
+    uint32_t dirty = shader_view->dirty_mask;
+    uint32_t mask = sprog->samplers_used_mask[shader_type];
++
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++   /* Detect minigbm's emulated 3-plane YV12/I420 layout (single R8_UNORM W x (2*H)
++    * 2D texture bound to 3 distinct R8_UNORM sampler slots in the same shader). */
++   struct vrend_resource *yuv420_res = NULL;
++   int yuv420_slots[3] = {-1, -1, -1};
++   {
++      uint32_t scan = mask;
++      while (scan) {
++         int s = u_bit_scan(&scan);
++         struct vrend_sampler_view *v = shader_view->views[s];
++         if (!v || !v->texture)
++            continue;
++         struct vrend_resource *r = v->texture;
++         if (r->is_emulated_nv12 ||
++             r->base.format != VIRGL_FORMAT_R8_UNORM ||
++             v->format != VIRGL_FORMAT_R8_UNORM ||
++             r->target != GL_TEXTURE_2D ||
++             r->base.nr_samples > 1 ||
++             r->base.width0 < 2 || (r->base.width0 % 2) != 0 ||
++             r->base.height0 < 4 || (r->base.height0 % 4) != 0)
++            continue;
++         int cnt = 0;
++         int slots[3] = {-1, -1, -1};
++         uint32_t scan2 = mask;
++         while (scan2) {
++            int s2 = u_bit_scan(&scan2);
++            struct vrend_sampler_view *v2 = shader_view->views[s2];
++            if (v2 && v2->texture == r && v2->format == VIRGL_FORMAT_R8_UNORM) {
++               if (cnt < 3)
++                  slots[cnt] = s2;
++               cnt++;
++            }
++         }
++         if (cnt == 3) {
++            yuv420_res = r;
++            yuv420_slots[0] = slots[0];
++            yuv420_slots[1] = slots[1];
++            yuv420_slots[2] = slots[2];
++            if (!r->is_emulated_yuv420) {
++               r->is_emulated_yuv420 = true;
++               r->nv12_planes_dirty = true;
++            }
++            if (r->nv12_planes_dirty) {
++               vrend_yuv420_sync_planes(r);
++               dirty |= (1u << slots[0]) | (1u << slots[1]) | (1u << slots[2]);
++            }
++            break;
++         }
++      }
++   }
++#endif
+ 
+    while (mask) {
+       int i = u_bit_scan(&mask);
+       struct vrend_sampler_view *tview = shader_view->views[i];
+ 
++      if (tview && tview->texture) {
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++         if (tview->texture->is_emulated_nv12 && tview->texture->nv12_planes_dirty) {
++            vrend_nv12_sync_planes(tview->texture);
++            dirty |= (1u << i);
++         }
++#endif
++      }
++
+       if ((dirty & (1 << i)) && tview) {
+          glActiveTexture(GL_TEXTURE0 + next_sampler_id);
+          glUniform1i(sprog->sampler_locs[shader_type][sampler_index], next_sampler_id);
+@@ -5417,7 +5715,31 @@
+             if (has_bit(tview->texture->storage_bits, VREND_STORAGE_GL_BUFFER)) {
+                id = tview->texture->tbo_tex_id;
+                target = GL_TEXTURE_BUFFER;
++            }
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++            else if (tview->texture->is_emulated_nv12) {
++               if (tview->format == VIRGL_FORMAT_R8_UNORM && tview->texture->nv12_y_gl_id) {
++                  id = tview->texture->nv12_y_gl_id;
++                  target = GL_TEXTURE_2D;
++               } else if (tview->format == VIRGL_FORMAT_R8G8_UNORM && tview->texture->nv12_uv_gl_id) {
++                  id = tview->texture->nv12_uv_gl_id;
++                  target = GL_TEXTURE_2D;
++               }
++            } else if (tview->texture == yuv420_res && tview->texture->is_emulated_yuv420) {
++               if (i == yuv420_slots[0] && tview->texture->nv12_y_gl_id) {
++                  id = tview->texture->nv12_y_gl_id;
++                  target = GL_TEXTURE_2D;
++               } else if (i == yuv420_slots[1] && tview->texture->yuv_p2_gl_id) {
++                  /* DRM_FORMAT_YVU420_ANDROID stores (Y, V, U) in memory; Mesa's
++                   * 3-plane YUV shader samples (Y, U, V) on slots (0, 1, 2). */
++                  id = tview->texture->yuv_p2_gl_id;
++                  target = GL_TEXTURE_2D;
++               } else if (i == yuv420_slots[2] && tview->texture->nv12_uv_gl_id) {
++                  id = tview->texture->nv12_uv_gl_id;
++                  target = GL_TEXTURE_2D;
++               }
+             }
++#endif
+ 
+             glBindTexture(target, id);
+             vrend_apply_sampler_state(sub_ctx, tview->texture,
+@@ -9157,7 +9479,22 @@
+          glDeleteTextures(1, &res->tbo_tex_id);
+    } else if (has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) {
+       free(res->ptr);
++   }
++
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++   if (res->nv12_y_gl_id) {
++      glDeleteTextures(1, &res->nv12_y_gl_id);
++      res->nv12_y_gl_id = 0;
++   }
++   if (res->nv12_uv_gl_id) {
++      glDeleteTextures(1, &res->nv12_uv_gl_id);
++      res->nv12_uv_gl_id = 0;
+    }
++   if (res->yuv_p2_gl_id) {
++      glDeleteTextures(1, &res->yuv_p2_gl_id);
++      res->yuv_p2_gl_id = 0;
++   }
++#endif
+ 
+    if (res->rbo_id) {
+       glDeleteRenderbuffers(1, &res->rbo_id);
+@@ -10293,6 +10630,10 @@
+ 
+    switch (transfer_mode) {
+    case VIRGL_TRANSFER_TO_HOST:
++#if defined(__APPLE__) && !defined(ENABLE_GBM_ALLOCATION)
++      if (res->is_emulated_nv12 || res->is_emulated_yuv420)
++         res->nv12_planes_dirty = true;
++#endif
+       return vrend_renderer_transfer_write_iov(ctx, res, iov, num_iovs, info);
+    case VIRGL_TRANSFER_FROM_HOST:
+       return vrend_renderer_transfer_send_iov(ctx, res, iov, num_iovs, info);
