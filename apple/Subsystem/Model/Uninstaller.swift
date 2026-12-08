@@ -93,14 +93,14 @@ enum Uninstaller {
 
     // MARK: Removing files
 
-    /// Unregister each launcher from Launch Services (so Launchpad and Spotlight drop it),
-    /// then delete it, and the launcher folder once it's empty. Returns what couldn't be deleted.
+    /// Remove any legacy launcher bundles if present from older versions.
     nonisolated static func removeLaunchers() -> [URL] {
         let fm = FileManager.default
         let folder = SubsystemPaths.launchers
+        guard fm.fileExists(atPath: folder.path) else { return [] }
         var failures: [URL] = []
-        for url in LauncherGenerator.existing().values {
-            // LSRegisterURL can only add or refresh a registration; lsregister -u removes it.
+        let items = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for url in items where url.pathExtension == "app" {
             run(lsregister, ["-u", url.path])
             do { try fm.removeItem(at: url) } catch { failures.append(url) }
         }

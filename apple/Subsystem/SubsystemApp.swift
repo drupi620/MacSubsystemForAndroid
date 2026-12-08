@@ -27,6 +27,47 @@ struct SubsystemApp: App {
         } label: {
             Image(nsImage: MenuBarIcon.image(for: subsystem.state))
         }
+        .commands {
+            CommandMenu("Android") {
+                Button("Back") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.goBack(nil)
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+
+                Button("Restart App") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.restartApp(nil)
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+
+                Button("Rotate Window") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.rotateWindow(nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+
+                Divider()
+
+                Button("Virtual Mouse (HID)") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.toggleVirtualMouse(nil)
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+
+                Button("Game Controls (FPS Mode)") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.toggleGameControls(nil)
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+
+                Button("Edit Game Controls…") {
+                    AndroidWindowManager.shared.keyAndroidWindowController?.editGameControls(nil)
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(AndroidWindowManager.shared.keyAndroidWindowController == nil)
+            }
+        }
     }
 }
 
@@ -89,7 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        SettingsWindowController.shared.show()
+        if !flag {
+            if !AndroidWindowManager.shared.focusAnyWindow() {
+                SettingsWindowController.shared.show()
+            }
+        }
         return true
     }
 
@@ -149,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting turns Android off cleanly first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AndroidWindowManager.shared.closeAll()
         let subsystem = Subsystem.shared
         guard subsystem.state.isActive else { return .terminateNow }
         subsystem.stop()
@@ -212,9 +258,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        // Let the next show() build the window's content again.
+        // Let the next show() build the window's content again, and only drop out of
+        // the Dock if no Android app windows are still open.
         DispatchQueue.main.async { [weak self] in
+            AndroidWindowManager.shared.updateActivationPolicy()
             guard let window = self?.window, !window.isVisible else { return }
             window.contentViewController = nil
         }

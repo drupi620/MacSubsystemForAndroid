@@ -1,82 +1,104 @@
-// Mac Android Subsystem - how an app window gets Android running.
+// Mac Android Subsystem - in-process bridge between AndroidWindowController and Subsystem.
 //
-// It opens the Subsystem app with msa://start (which boots Android if it is off,
-// and shows "Starting Android…" meanwhile), then waits for
-// status.json to say Android is running.
+// Because Android app windows now run directly inside the main Subsystem process
+// (one native NSWindow per Android app), this starts Subsystem.shared directly
+// and locates bundled resources via Bundle.main without cross-process IPC.
 //
 // Licensed under the GNU General Public License v3 or later.
 
 import AppKit
+import Foundation
 
 enum SubsystemLink {
     enum Failure: LocalizedError {
-        case subsystemMissing
         case notInstalled
         case failed(String)
         case timeout
 
         var errorDescription: String? {
             switch self {
-            case .subsystemMissing: return "\(AppConfig.displayName) isn't installed. Reinstall it, then open this app again."
-            case .notInstalled: return "Android isn't set up yet. Open \(AppConfig.displayName) to finish setting it up."
-            case .failed(let message): return message
-            case .timeout: return "Android took too long to start. Open \(AppConfig.displayName) to see what happened."
+            case .notInstalled:
+                return "Android isn't set up yet. Open \(AppConfig.displayName) Settings to finish setting it up."
+            case .failed(let message):
+                return message
+            case .timeout:
+                return "Android took too long to start. Open \(AppConfig.displayName) Settings to see what happened."
             }
         }
     }
 
-    static var subsystemAppURL: URL? {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppConfig.subsystemBundleID)
-    }
-
-    /// The scrcpy server bundled with the Subsystem app.
+    /// The scrcpy server bundled inside the main Subsystem app bundle.
     static var scrcpyServerURL: URL? {
-        subsystemAppURL?.appendingPathComponent("Contents/Resources/scrcpy-server.jar")
+        Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar")
     }
 
-    /// Ask the Subsystem to start Android (and open package afterwards in its own bookkeeping).
-    static func requestStart(package: String) {
-        var components = URLComponents()
-        components.scheme = AppConfig.urlScheme
-        components.host = "start"
-        components.queryItems = [URLQueryItem(name: "package", value: package)]
-        guard let url = components.url else { return }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        if let app = subsystemAppURL {
-            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
-        } else {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    /// Wait until Android is running. `progress` gets status messages for the splash screen.
+    /// Wait until the in-process Subsystem is running, starting Android automatically if off.
     static func waitUntilRunning(package: String, timeout: TimeInterval = 240,
                                  progress: @escaping @MainActor (String) -> Void) async throws -> SubsystemStatus {
-        guard subsystemAppURL != nil else { throw Failure.subsystemMissing }
-        if let status = SubsystemStatus.read(), status.state == .running { return status }
+        let alreadyRunning: SubsystemStatus? = await MainActor.run {
+            let sub = Subsystem.shared
+            if sub.state == .running {
+                return SubsystemStatus(
+                    state: .running,
+                    message: nil,
+                    adbPort: AppConfig.adbPort,
+                    pid: ProcessInfo.processInfo.processIdentifier,
+                    updated: Date(),
+                    level: sub.performanceLevel ?? .balanced
+                )
+            }
+            if sub.state == .off || sub.state == .failed("") {
+                sub.start()
+            } else if case .failed = sub.state {
+                sub.start()
+            }
+            return nil
+        }
+        if let alreadyRunning { return alreadyRunning }
 
-        requestStart(package: package)
         let deadline = Date().addingTimeInterval(timeout)
-        var lastRequest = Date()
         while Date() < deadline {
-            try await Task.sleep(for: .milliseconds(400))
-            guard let status = SubsystemStatus.read() else { continue }
-            switch status.state {
-            case .running:
+            try await Task.sleep(for: .milliseconds(300))
+            enum Poll {
+                case running(SubsystemStatus)
+                case waiting(String)
+                case notInstalled
+                case failed(String)
+            }
+            let poll: Poll = await MainActor.run {
+                let sub = Subsystem.shared
+                switch sub.state {
+                case .running:
+                    return .running(SubsystemStatus(
+                        state: .running,
+                        message: nil,
+                        adbPort: AppConfig.adbPort,
+                        pid: ProcessInfo.processInfo.processIdentifier,
+                        updated: Date(),
+                        level: sub.performanceLevel ?? .balanced
+                    ))
+                case .notInstalled:
+                    return .notInstalled
+                case .failed(let message):
+                    return .failed(message)
+                case .starting(let message):
+                    return .waiting(message)
+                case .stopping:
+                    return .waiting("Stopping Android…")
+                case .off:
+                    sub.start()
+                    return .waiting("Starting Android…")
+                }
+            }
+            switch poll {
+            case .running(let status):
                 return status
+            case .waiting(let message):
+                await progress(message)
             case .notInstalled:
                 throw Failure.notInstalled
-            case .failed:
-                throw Failure.failed(status.message ?? "Android stopped.")
-            case .starting, .stopping:
-                await progress(status.message ?? "Starting Android…")
-            case .off:
-                // The Subsystem may still be launching; ask again now and then.
-                if Date().timeIntervalSince(lastRequest) > 5 {
-                    requestStart(package: package)
-                    lastRequest = Date()
-                }
+            case .failed(let message):
+                throw Failure.failed(message)
             }
         }
         throw Failure.timeout

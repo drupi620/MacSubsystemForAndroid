@@ -40,7 +40,7 @@ for tool in qemu-system-aarch64 qemu-img; do
     fi
 done
 # 3. The window host that launchers copy.
-"${SIGN[@]}" "${APP}/Contents/Helpers/AndroidAppHost"
+# Sign any bundled helpers inside the app.
 # 4. The app.
 "${SIGN[@]}" --entitlements "${APP_ENTITLEMENTS}" "${APP}"
 codesign --verify --deep --strict "${APP}"

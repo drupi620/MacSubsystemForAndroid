@@ -35,6 +35,8 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     private var activity: NSObjectProtocol?
     /// Follows the orientation the app asks for (issue #2).
     private var orientationWatch: Task<Void, Never>?
+    /// Called when this window closes so AndroidWindowManager can release it.
+    var onWindowClosed: ((String) -> Void)?
     private var lastRequestedLandscape: Bool?
 
     init(app: AndroidApp, icon: NSImage?) {
@@ -110,9 +112,9 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                 let screenFPS = self.window?.screen?.maximumFramesPerSecond ?? 60
                 self.beginActivity(for: level)
 
-                let transport = UserDefaults(suiteName: AppConfig.subsystemBundleID)?.string(forKey: "displayTransport") ?? "auto"
+                let transport = UserDefaults.standard.string(forKey: "displayTransport") ?? "auto"
                 if transport != "scrcpy", self.displayView.metalRenderer != nil {
-                    let showSoftKbd = UserDefaults(suiteName: AppConfig.subsystemBundleID)?.bool(forKey: "showSoftKeyboard") ?? false
+                    let showSoftKbd = UserDefaults.standard.bool(forKey: "showSoftKeyboard")
                     let maxFPS = min(level.maxFPS, max(screenFPS, 30))
                     let masConfig = MASDisplaySession.Configuration(
                         package: package,
@@ -166,9 +168,9 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         try connection.connect(timeout: 5, authorizationTimeout: 60)
         var configuration = ScrcpySession.Configuration(package: package, width: max(width, 320),
                                                         height: max(height, 320), dpi: dpi)
-        let suite = UserDefaults(suiteName: AppConfig.subsystemBundleID)
-        configuration.showSoftKeyboard = suite?.bool(forKey: "showSoftKeyboard") ?? false
-        configuration.videoCodec = preferredVideoCodec(connection: connection, preference: suite?.string(forKey: "scrcpyVideoCodec"))
+        let suite = UserDefaults.standard
+        configuration.showSoftKeyboard = suite.bool(forKey: "showSoftKeyboard")
+        configuration.videoCodec = preferredVideoCodec(connection: connection, preference: suite.string(forKey: "scrcpyVideoCodec"))
         // The performance level sets how smooth (and how costly) the stream is.
         configuration.maxFPS = min(level.maxFPS, max(screenFPS, 30))
         configuration.bitRate = level.videoBitRate
@@ -363,9 +365,15 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         gamepads.deactivate()
         isClosing = true
         orientationWatch?.cancel()
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
         session?.stop()
+        session = nil
         connection?.close()
-        NSApp.terminate(nil)
+        connection = nil
+        onWindowClosed?(app.package)
     }
 
     // MARK: Display size
@@ -380,7 +388,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
     /// Android dp the size of one Mac point.
     private func densityDPI() -> Int {
         let scale = window?.backingScaleFactor ?? 2
-        let stored = UserDefaults(suiteName: AppConfig.subsystemBundleID)?.double(forKey: "displayDensity") ?? 0
+        let stored = UserDefaults.standard.double(forKey: "displayDensity")
         let factor = stored > 0 ? stored : 1.0
         return Int((160 * scale * factor).rounded())
     }

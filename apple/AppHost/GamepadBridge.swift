@@ -64,7 +64,7 @@ final class GamepadBridge {
     }
 
     private static var enabled: Bool {
-        UserDefaults(suiteName: AppConfig.subsystemBundleID)?.object(forKey: "controllers") as? Bool ?? true
+        UserDefaults.standard.object(forKey: "controllers") as? Bool ?? true
     }
 
     private func attach(_ controller: GCController) {

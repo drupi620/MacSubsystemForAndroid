@@ -432,6 +432,7 @@ final class Subsystem: ObservableObject {
 
     func stop() {
         guard state.isActive, state != .stopping else { return }
+        AndroidWindowManager.shared.closeAll()
         if vm == nil {
             // Nothing running yet (e.g. waiting for a storage clean-up).
             setState(image == nil ? .notInstalled : .off)
@@ -569,7 +570,7 @@ final class Subsystem: ObservableObject {
     }
 
     func open(_ app: AndroidApp) {
-        AppCatalog.open(package: app.package)
+        AndroidWindowManager.shared.open(app)
     }
 
     /// Install .apk/.apks/.apkm/.xapk files, starting Android first if needed.
@@ -630,7 +631,7 @@ final class Subsystem: ObservableObject {
     private func announceInstalled(_ app: AndroidApp) {
         let content = UNMutableNotificationContent()
         content.title = "\(app.label) installed"
-        content.body = "Find it in Launchpad, Spotlight and Applications › \(AppConfig.launcherFolderName)."
+        content.body = "Open it from the \(AppConfig.displayName) menu bar or Apps list."
         content.userInfo = ["package": app.package]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "installed-\(app.package)", content: content, trigger: nil))
     }
@@ -640,6 +641,7 @@ final class Subsystem: ObservableObject {
             notice = Notice(title: "Android is off", message: "Start Android to uninstall apps.")
             return
         }
+        AndroidWindowManager.shared.close(package: app.package)
         busy = Busy(message: "Removing \(app.label)…")
         work.async {
             let result = Result { try PackageInstaller.uninstall(app.package, adb: adb) }
@@ -768,7 +770,7 @@ final class Subsystem: ObservableObject {
             case .success(let image):
                 self.image = image
                 androidVersion = nil
-                LauncherGenerator.removeAll()
+                AndroidWindowManager.shared.closeAll()
                 AppStore.save([])
                 apps = []
                 setState(.off)
@@ -786,7 +788,7 @@ final class Subsystem: ObservableObject {
         Task {
             while self.state.isActive { try? await Task.sleep(for: .milliseconds(300)) }
             AndroidImage.resetRuntime()
-            LauncherGenerator.removeAll()
+            AndroidWindowManager.shared.closeAll()
             AppStore.save([])
             try? FileManager.default.removeItem(at: SubsystemPaths.icons)
             apps = []
@@ -795,18 +797,8 @@ final class Subsystem: ObservableObject {
         }
     }
 
-    /// Rebuild every launcher (after changing which apps show, or if some went missing).
+    /// Resync the Android app catalog from the running VM.
     func rebuildLaunchers() {
-        LauncherGenerator.removeAll()
         syncApps()
-    }
-
-    /// Refresh launchers whose generation changed (e.g. toggling the Android icon badge).
-    func refreshLaunchers() {
-        if adb != nil {
-            syncApps()
-        } else {
-            work.async { AppCatalog.refreshCachedLaunchers() }
-        }
     }
 }
