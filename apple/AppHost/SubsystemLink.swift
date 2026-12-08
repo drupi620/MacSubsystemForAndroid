@@ -38,13 +38,14 @@ enum SubsystemLink {
         let alreadyRunning: SubsystemStatus? = await MainActor.run {
             let sub = Subsystem.shared
             if sub.state == .running {
+                PerformanceManager.shared.evaluate()
                 return SubsystemStatus(
                     state: .running,
                     message: nil,
                     adbPort: AppConfig.adbPort,
                     pid: ProcessInfo.processInfo.processIdentifier,
                     updated: Date(),
-                    level: sub.performanceLevel ?? .balanced
+                    level: sub.performanceLevel ?? PerformanceManager.shared.level
                 )
             }
             if sub.state == .off || sub.state == .failed("") {
@@ -69,13 +70,14 @@ enum SubsystemLink {
                 let sub = Subsystem.shared
                 switch sub.state {
                 case .running:
+                    PerformanceManager.shared.evaluate()
                     return .running(SubsystemStatus(
                         state: .running,
                         message: nil,
                         adbPort: AppConfig.adbPort,
                         pid: ProcessInfo.processInfo.processIdentifier,
                         updated: Date(),
-                        level: sub.performanceLevel ?? .balanced
+                        level: sub.performanceLevel ?? PerformanceManager.shared.level
                     ))
                 case .notInstalled:
                     return .notInstalled

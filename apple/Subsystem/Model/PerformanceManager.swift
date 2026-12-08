@@ -66,6 +66,15 @@ final class PerformanceManager {
         }
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main, using: reevaluate))
         observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: reevaluate))
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: reevaluate))
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                AndroidWindowManager.shared.clearActivatingHint()
+                PerformanceManager.shared.evaluate()
+            }
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: reevaluate))
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main, using: reevaluate))
         observers.append(NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: reevaluate))
         observers.append(NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: reevaluate))
 
@@ -121,13 +130,10 @@ final class PerformanceManager {
         c.othersBusy = load.othersBusy(excluding: Subsystem.shared.vmProcessIdentifier)
         c.windowsOpen = Subsystem.shared.appWindowsOpen
 
-        let prefix = AppConfig.launcherBundlePrefix + "."
-        if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier?.hasPrefix(prefix) == true {
+        if let frontApp = AndroidWindowManager.shared.frontmostAndroidApp {
             c.androidInFront = true
-            if let bundle = front.bundleURL,
-               let package = Bundle(url: bundle)?.object(forInfoDictionaryKey: "MSAPackageName") as? String {
-                c.gameInFront = Subsystem.shared.apps.first { $0.package == package }?.isGame == true
-            }
+            c.gameInFront = frontApp.isGame
+                || (Subsystem.shared.apps.first { $0.package == frontApp.package }?.isGame == true)
         }
         return c
     }

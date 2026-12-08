@@ -340,6 +340,8 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         gamepads.activate()
+        PerformanceManager.shared.evaluate()
+        beginActivity(for: PerformanceManager.shared.level)
     }
 
     func windowDidResignKey(_ notification: Notification) {

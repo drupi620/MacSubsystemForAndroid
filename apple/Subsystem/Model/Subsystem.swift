@@ -171,8 +171,7 @@ final class Subsystem: ObservableObject {
     }
 
     var appWindowsOpen: Bool {
-        let prefix = AppConfig.launcherBundlePrefix + "."
-        return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier?.hasPrefix(prefix) == true }
+        AndroidWindowManager.shared.hasOpenWindows
     }
 
     // MARK: Start
@@ -365,6 +364,7 @@ final class Subsystem: ObservableObject {
         NotificationRelay.shared.reset()
         PerformanceManager.shared.start()
         performanceLevel = PerformanceManager.shared.level
+        VideoToolboxBridge.shared.applyPerformanceLevel(PerformanceManager.shared.level)
         publishStatus()
 
         syncApps()

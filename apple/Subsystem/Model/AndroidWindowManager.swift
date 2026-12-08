@@ -17,16 +17,23 @@ final class AndroidWindowManager: ObservableObject {
     /// Active Android app windows keyed by Android package name.
     @Published private(set) var openPackages: Set<String> = []
     private var controllers: [String: AndroidWindowController] = [:]
+    /// Recently opened/focused package so PerformanceManager sees it as frontmost
+    /// immediately before macOS finishes activating the window on the next run-loop turn.
+    private var activatingPackage: String?
+    private var activatingDeadline: Date = .distantPast
 
     private init() {}
 
     /// Open an Android app in its own native NSWindow, or bring its existing window to front.
     func open(_ app: AndroidApp) {
         if let existing = controllers[app.package] {
+            activatingPackage = app.package
+            activatingDeadline = Date().addingTimeInterval(1.0)
             NSApp.setActivationPolicy(.regular)
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate()
+            PerformanceManager.shared.evaluate()
             return
         }
 
@@ -41,11 +48,14 @@ final class AndroidWindowManager: ObservableObject {
         }
         controllers[app.package] = controller
         openPackages.insert(app.package)
+        activatingPackage = app.package
+        activatingDeadline = Date().addingTimeInterval(1.0)
 
         NSApp.setActivationPolicy(.regular)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        PerformanceManager.shared.evaluate()
         controller.start()
     }
 
@@ -98,9 +108,30 @@ final class AndroidWindowManager: ObservableObject {
         NSApp.keyWindow?.windowController as? AndroidWindowController
     }
 
+    /// Returns the Android app currently in front (key window, or just opened while activating).
+    var frontmostAndroidApp: AndroidApp? {
+        if NSApp.isActive, let key = keyAndroidWindowController {
+            return key.app
+        }
+        if let pkg = activatingPackage, Date() < activatingDeadline, let ctrl = controllers[pkg] {
+            return ctrl.app
+        }
+        return nil
+    }
+
+    /// Clear transient activation hint when the app deactivates.
+    func clearActivatingHint() {
+        activatingPackage = nil
+        activatingDeadline = .distantPast
+    }
+
     private func handleWindowClosed(package: String) {
         controllers.removeValue(forKey: package)
         openPackages.remove(package)
+        if activatingPackage == package {
+            clearActivatingHint()
+        }
+        PerformanceManager.shared.evaluate()
         DispatchQueue.main.async { [weak self] in
             self?.updateActivationPolicy()
         }
