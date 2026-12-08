@@ -281,7 +281,8 @@ final class ScrcpySession: AndroidWindowSession, @unchecked Sendable {
     typealias TouchAction = AndroidTouchAction
     typealias KeyAction = AndroidKeyAction
 
-    static let pointerMouse: UInt64 = 0xFFFF_FFFF_FFFF_FFFF  // -1
+    static let pointerMouse: UInt64 = 0xFFFF_FFFF_FFFF_FFFF          // -1
+    static let pointerGenericFinger: UInt64 = 0xFFFF_FFFF_FFFF_FFFE  // -2
     static let buttonPrimary: UInt32 = 1
     static let buttonSecondary: UInt32 = 2
 

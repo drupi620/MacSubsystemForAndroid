@@ -333,6 +333,7 @@ final class Subsystem: ObservableObject {
         AndroidSetup.applyIdentity(adb)
         AndroidSetup.disableLockScreen(adb)
         AndroidSetup.applyGraphicsCompat(adb, hardwareGPU: hardwareGPU)
+        AndroidSetup.installVirtualHIDConfigs(adb)
         AndroidSetup.allowInstallingApps(adb)
         progress("Preparing apps…")
         try AndroidSetup.ensureBridge(adb)
