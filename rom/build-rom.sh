@@ -62,12 +62,17 @@ repo sync -c --prune --force-sync --no-tags --retry-fetches=8 -j"$(nproc)"
 # sets ro.adb.secure=0 when WITH_ADB_INSECURE is defined.
 export WITH_ADB_INSECURE=true
 
-# Stage MAS VideoToolbox transport & Codec2 HAL vendor overlay into the ROM tree.
+# Stage MAS VideoToolbox Codec2 HAL + raw-SHM display daemon into the ROM tree.
 MAS_VENDOR_DST="${WORKDIR}/android/vendor/mas/codec2"
 mkdir -p "${MAS_VENDOR_DST}/include"
 rsync -a --delete --exclude 'include/' "${REPO_ROOT}/rom/vendor/mas/codec2/" "${MAS_VENDOR_DST}/"
 cp -f "${REPO_ROOT}/core/protocol/vt_protocol.h" "${MAS_VENDOR_DST}/include/vt_protocol.h"
 chmod +x "${MAS_VENDOR_DST}/init.mas.vt-ports.sh"
+
+MAS_DISPLAY_DST="${WORKDIR}/android/vendor/mas/display"
+mkdir -p "${MAS_DISPLAY_DST}/transport/include"
+rsync -a --delete --exclude 'transport/include/' "${REPO_ROOT}/rom/vendor/mas/display/" "${MAS_DISPLAY_DST}/"
+cp -f "${REPO_ROOT}/core/protocol/mas_display_protocol.h" "${MAS_DISPLAY_DST}/transport/include/mas_display_protocol.h"
 
 # LineageOS envsetup.sh / breakfast reference optional unset vars, so relax -u here.
 # Run breakfast first so roomservice fetches device/*/${TARGET} on a clean sync.
@@ -85,6 +90,12 @@ if [ -z "${VIRTIO_PRODUCT_MK}" ]; then
 fi
 if ! grep -q "vendor/mas/codec2/mas_vt.mk" "${VIRTIO_PRODUCT_MK}"; then
     printf '\n# Mac Android Subsystem VideoToolbox hardware video bridge\n$(call inherit-product, vendor/mas/codec2/mas_vt.mk)\n' >> "${VIRTIO_PRODUCT_MK}"
+fi
+
+# Wire Device DAX kernel config fragment into BoardConfig.mk for zero-copy /dev/dax* mmap.
+VIRTIO_BOARD_MK="$(dirname "${VIRTIO_PRODUCT_MK}")/BoardConfig.mk"
+if [ -f "${VIRTIO_BOARD_MK}" ] && ! grep -q "vendor/mas/codec2/mas_dax.config" "${VIRTIO_BOARD_MK}"; then
+    printf '\n# Mac Android Subsystem Device DAX (/dev/dax*) zero-copy NVDIMM mmap\nTARGET_KERNEL_CONFIG_EXT += vendor/mas/codec2/mas_dax.config\n' >> "${VIRTIO_BOARD_MK}"
 fi
 
 # Re-run lunch/breakfast so Soong/Kati picks up the newly added vendor/mas/codec2/mas_vt.mk.
