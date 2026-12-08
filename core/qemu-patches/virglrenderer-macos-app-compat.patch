@@ -333,3 +333,48 @@
           return false;
        }
  
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -5,6 +5,7 @@
+ 
+ #include "vkr_pipeline.h"
+ 
++#include "vkr_physical_device.h"
+ #include "vkr_pipeline_gen.h"
+ 
+ static void
+@@ -69,6 +70,18 @@
+ vkr_dispatch_vkCreatePipelineCache(struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkCreatePipelineCache *args)
+ {
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   /* KosmicKrisp's kk_deserialize_shader() crashes (SIGSEGV) or hangs inside
++    * mtl_retain/objc_retain when deserializing shaders from a persisted
++    * VkPipelineCache blob. Strip initialData on macOS Metal so each session
++    * starts with a clean in-memory cache and never invokes kk_deserialize_shader(). */
++   if (dev && dev->physical_device->is_metal_export_supported &&
++       args->pCreateInfo && args->pCreateInfo->initialDataSize > 0) {
++      VkPipelineCacheCreateInfo *create_info =
++         (VkPipelineCacheCreateInfo *)args->pCreateInfo;
++      create_info->initialDataSize = 0;
++      create_info->pInitialData = NULL;
++   }
+    vkr_pipeline_cache_create_and_add(dispatch->data, args);
+ }
+ 
+@@ -87,6 +100,14 @@
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   /* Avoid serializing broken KosmicKrisp pipeline cache blobs to disk. */
++   if (dev->physical_device->is_metal_export_supported) {
++      if (args->pDataSize)
++         *args->pDataSize = 0;
++      args->ret = VK_SUCCESS;
++      return;
++   }
++
+    vn_replace_vkGetPipelineCacheData_args_handle(args);
+    args->ret = vk->GetPipelineCacheData(args->device, args->pipelineCache,
+                                         args->pDataSize, args->pData);
+
