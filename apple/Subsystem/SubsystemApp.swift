@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var handledLaunchRequest = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURLEvent(_:reply:)),
                                                      forEventClass: AEEventClass(kInternetEventClass),
                                                      andEventID: AEEventID(kAEGetURL))
@@ -221,6 +222,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.title = AppConfig.displayName
         window.minSize = NSSize(width: 700, height: 480)
         window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
         window.setFrameAutosaveName("SettingsWindow")
         super.init(window: window)
         window.delegate = self

@@ -49,6 +49,7 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 260, height: 300)
         window.titlebarAppearsTransparent = false
         window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
         window.setFrameAutosaveName("AndroidApp.\(app.package)")
         window.backgroundColor = .black
         super.init(window: window)
