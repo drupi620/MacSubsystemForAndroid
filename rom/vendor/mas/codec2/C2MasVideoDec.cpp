@@ -416,9 +416,15 @@ c2_status_t C2MasVideoDec::onInit() {
 
 c2_status_t C2MasVideoDec::onStop() {
     onFlush_sm();
-    std::lock_guard<std::mutex> lock(mStateMutex);
-    closeRemoteStreamLocked();
-    mOutputPool.reset();
+    uint32_t stream_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        stream_id = detachRemoteStreamLocked();
+        mOutputPool.reset();
+    }
+    if (stream_id != 0) {
+        mas::codec2::VTSocketClient::shared().closeStream(stream_id);
+    }
     return C2_OK;
 }
 
@@ -427,20 +433,27 @@ void C2MasVideoDec::onReset() {
 }
 
 void C2MasVideoDec::onRelease() {
-    std::lock_guard<std::mutex> lock(mStateMutex);
     mFlushGeneration.fetch_add(1, std::memory_order_acq_rel);
-    closeRemoteStreamLocked();
+    uint32_t stream_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        stream_id = detachRemoteStreamLocked();
+        mOutputPool.reset();
+    }
+    if (stream_id != 0) {
+        mas::codec2::VTSocketClient::shared().closeStream(stream_id);
+    }
     mWorkTracker.clearAll();
-    mOutputPool.reset();
 }
 
-void C2MasVideoDec::closeRemoteStreamLocked() {
-    if (mStreamOpen) {
-        const uint32_t id = mStreamId;
-        mStreamOpen = false;
-        mStreamId = 0;
-        mas::codec2::VTSocketClient::shared().closeStream(id);
+uint32_t C2MasVideoDec::detachRemoteStreamLocked() {
+    if (!mStreamOpen) {
+        return 0;
     }
+    const uint32_t id = mStreamId;
+    mStreamOpen = false;
+    mStreamId = 0;
+    return id;
 }
 
 c2_status_t C2MasVideoDec::onFlush_sm() {

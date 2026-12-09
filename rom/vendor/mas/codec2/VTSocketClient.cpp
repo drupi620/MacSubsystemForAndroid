@@ -557,6 +557,16 @@ void VTSocketClient::closeStream(uint32_t stream_id) {
         }
     }
     if (removed) {
+        // Prevent any future callbacks on this stream and wait for any
+        // currently executing reader-thread callback to finish before the
+        // caller tears down the owning Codec2 component.
+        {
+            std::unique_lock<std::mutex> lk(removed->cb_mutex);
+            removed->closed = true;
+            if (std::this_thread::get_id() != reader_tid_.load(std::memory_order_acquire)) {
+                removed->cb_cv.wait(lk, [&]() { return removed->active_callbacks == 0; });
+            }
+        }
         completeAck(removed->pending_open, VT_STATUS_ERR_INTERNAL);
         completeAck(removed->pending_flush, VT_STATUS_ERR_INTERNAL);
         (void)sendPacket(VT_MSG_CLOSE_STREAM, stream_id, VT_FLAG_NONE, 0, nullptr, 0);
@@ -796,6 +806,7 @@ VTStatus VTSocketClient::updateEncoderConfig(uint32_t stream_id,
 }
 
 void VTSocketClient::readerThreadMain(int fd, uint64_t connection_gen) {
+    reader_tid_.store(std::this_thread::get_id(), std::memory_order_release);
     BufferedReader reader(fd);
     VTPacketHeader hdr{};
     std::vector<uint8_t> payload;
@@ -810,6 +821,7 @@ void VTSocketClient::readerThreadMain(int fd, uint64_t connection_gen) {
     }
 
     handleTransportDisconnect(connection_gen, VT_STATUS_ERR_INTERNAL);
+    reader_tid_.store(std::thread::id{}, std::memory_order_release);
 }
 
 void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8_t>&& payload) {
@@ -854,6 +866,27 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
     }
     if (!entry) return;
 
+    struct CallbackScope {
+        std::shared_ptr<StreamEntry> e;
+        bool active = false;
+        explicit CallbackScope(const std::shared_ptr<StreamEntry>& entry_in) : e(entry_in) {
+            if (!e) return;
+            std::lock_guard<std::mutex> lk(e->cb_mutex);
+            if (!e->closed) {
+                ++e->active_callbacks;
+                active = true;
+            }
+        }
+        ~CallbackScope() {
+            if (!active || !e) return;
+            std::lock_guard<std::mutex> lk(e->cb_mutex);
+            if (--e->active_callbacks == 0) {
+                e->cb_cv.notify_all();
+            }
+        }
+        explicit operator bool() const { return active; }
+    };
+
     switch (hdr.msg_type) {
         case VT_MSG_OPEN_ACK: {
             VTStatus status = VT_STATUS_ERR_PROTOCOL;
@@ -882,13 +915,15 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
                 frame.pts_us = hdr.pts_us;
                 frame.flags = hdr.flags;
                 frame.dropped = true;
-                if (entry->callbacks.on_output_frame) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_output_frame) {
                     entry->callbacks.on_output_frame(std::move(frame));
                 }
                 break;
             }
             if (payload.size() < sizeof(VTOutputFrameHeader)) {
-                if (entry->callbacks.on_error) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_error) {
                     entry->callbacks.on_error(VT_STATUS_ERR_PROTOCOL);
                 }
                 return;
@@ -898,7 +933,8 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             if (fhdr.width == 0 || fhdr.height == 0 ||
                 fhdr.width > VT_MAX_VIDEO_WIDTH || fhdr.height > VT_MAX_VIDEO_HEIGHT ||
                 fhdr.stride_y < fhdr.width || fhdr.stride_uv < fhdr.width) {
-                if (entry->callbacks.on_error) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_error) {
                     entry->callbacks.on_error(VT_STATUS_ERR_PROTOCOL);
                 }
                 return;
@@ -908,7 +944,8 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             const size_t uv_bytes = static_cast<size_t>(fhdr.stride_uv) * uv_height;
             const size_t expected_nv12 = y_bytes + uv_bytes;
             if (payload.size() - sizeof(VTOutputFrameHeader) < expected_nv12) {
-                if (entry->callbacks.on_error) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_error) {
                     entry->callbacks.on_error(VT_STATUS_ERR_PROTOCOL);
                 }
                 return;
@@ -925,14 +962,18 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             frame.nv12_data.assign(payload.begin() + sizeof(VTOutputFrameHeader),
                                    payload.begin() + sizeof(VTOutputFrameHeader) + expected_nv12);
 
-            if (entry->callbacks.on_output_frame) {
-                entry->callbacks.on_output_frame(std::move(frame));
+            {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_output_frame) {
+                    entry->callbacks.on_output_frame(std::move(frame));
+                }
             }
             break;
         }
         case VT_MSG_OUTPUT_FRAME_SHM: {
             if (payload.size() != sizeof(VTOutputFrameShmDescriptor)) {
-                if (entry->callbacks.on_error) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_error) {
                     entry->callbacks.on_error(VT_STATUS_ERR_PROTOCOL);
                 }
                 return;
@@ -958,7 +999,8 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
                 desc.width > VT_MAX_VIDEO_WIDTH || desc.height > VT_MAX_VIDEO_HEIGHT ||
                 desc.stride_y < desc.width || desc.stride_uv < desc.width) {
                 releaseSlot();
-                if (entry->callbacks.on_error) {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_error) {
                     entry->callbacks.on_error(VT_STATUS_ERR_PROTOCOL);
                 }
                 return;
@@ -978,8 +1020,11 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             frame.shm_generation = desc.generation;
             frame.is_shm = true;
 
-            if (entry->callbacks.on_output_frame) {
-                entry->callbacks.on_output_frame(std::move(frame));
+            {
+                CallbackScope cb(entry);
+                if (cb && entry->callbacks.on_output_frame) {
+                    entry->callbacks.on_output_frame(std::move(frame));
+                }
             }
             releaseSlot();
             break;
@@ -990,7 +1035,8 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             pkt.pts_us = hdr.pts_us;
             pkt.flags = hdr.flags;
             pkt.data = std::move(payload);
-            if (entry->callbacks.on_encoded_bitstream) {
+            CallbackScope cb(entry);
+            if (cb && entry->callbacks.on_encoded_bitstream) {
                 entry->callbacks.on_encoded_bitstream(std::move(pkt));
             }
             break;
@@ -1004,7 +1050,8 @@ void VTSocketClient::dispatchPacket(const VTPacketHeader& hdr, std::vector<uint8
             }
             completeAck(entry->pending_open, status);
             completeAck(entry->pending_flush, status);
-            if (entry->callbacks.on_error) {
+            CallbackScope cb(entry);
+            if (cb && entry->callbacks.on_error) {
                 entry->callbacks.on_error(status);
             }
             break;
@@ -1045,8 +1092,22 @@ void VTSocketClient::handleTransportDisconnect(uint64_t connection_gen, VTStatus
     for (const auto& entry : active) {
         completeAck(entry->pending_open, reason);
         completeAck(entry->pending_flush, reason);
-        if (entry->callbacks.on_error) {
-            entry->callbacks.on_error(reason);
+        bool run_cb = false;
+        {
+            std::lock_guard<std::mutex> lk(entry->cb_mutex);
+            if (!entry->closed) {
+                ++entry->active_callbacks;
+                run_cb = true;
+            }
+        }
+        if (run_cb) {
+            if (entry->callbacks.on_error) {
+                entry->callbacks.on_error(reason);
+            }
+            std::lock_guard<std::mutex> lk(entry->cb_mutex);
+            if (--entry->active_callbacks == 0) {
+                entry->cb_cv.notify_all();
+            }
         }
     }
 }
