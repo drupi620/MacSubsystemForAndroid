@@ -134,6 +134,22 @@ final class Subsystem: ObservableObject {
             VideoToolboxBridge.shared.applyPerformanceLevel(level)
             Subsystem.shared.publishStatus()
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in Subsystem.shared.handleMacWake() }
+        }
+    }
+
+    private func handleMacWake() {
+        guard case .running = state, let adb else { return }
+        // QEMU pauses the guest clock during macOS sleep, leaving Android hours
+        // behind and causing signed CDN tokens / keep-alive pools to fail.
+        work.async {
+            _ = try? adb.exec("cmd network_time_update_service force_refresh", timeout: 10)
+        }
     }
 
     var adbConnection: ADBConnection? { adb }
