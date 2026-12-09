@@ -503,34 +503,35 @@ final class VirtualWindowSession {
         } catch (Throwable ignored) {}
     }
 
-    private void addUniqueIdAssociationCompat(String uniq, String displayUniqueId) {
-        try {
-            for (Method m : inputManager.getClass().getMethods()) {
-                if (m.getName().equals("addUniqueIdAssociationByDescriptor")
-                        || m.getName().equals("addUniqueIdAssociationByPort")
-                        || m.getName().equals("addUniqueIdAssociation")) {
-                    if (m.getParameterTypes().length == 2) {
-                        m.invoke(inputManager, uniq, displayUniqueId);
-                        return;
-                    }
-                }
+    private void addUniqueIdAssociationCompat(String port, String displayUniqueId) {
+        // Match VirtualInputDeviceController: prefer addUniqueIdAssociationByPort
+        // (matches UHID ev.u.create2.phys -> InputDeviceIdentifier.location), then
+        // fall back to legacy addUniqueIdAssociation on older Android APIs.
+        for (String name : new String[]{"addUniqueIdAssociationByPort", "addUniqueIdAssociation"}) {
+            try {
+                Method m = inputManager.getClass().getMethod(name, String.class, String.class);
+                m.invoke(inputManager, port, displayUniqueId);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, name + " failed: " + t.getMessage());
+                return;
             }
-        } catch (Throwable ignored) {}
+        }
     }
 
-    private void removeUniqueIdAssociationCompat(String uniq) {
-        try {
-            for (Method m : inputManager.getClass().getMethods()) {
-                if (m.getName().equals("removeUniqueIdAssociationByDescriptor")
-                        || m.getName().equals("removeUniqueIdAssociationByPort")
-                        || m.getName().equals("removeUniqueIdAssociation")) {
-                    if (m.getParameterTypes().length == 1) {
-                        m.invoke(inputManager, uniq);
-                        return;
-                    }
-                }
+    private void removeUniqueIdAssociationCompat(String port) {
+        for (String name : new String[]{"removeUniqueIdAssociationByPort", "removeUniqueIdAssociation"}) {
+            try {
+                Method m = inputManager.getClass().getMethod(name, String.class);
+                m.invoke(inputManager, port);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, name + " failed: " + t.getMessage());
+                return;
             }
-        } catch (Throwable ignored) {}
+        }
     }
 
     @SuppressWarnings("unchecked")

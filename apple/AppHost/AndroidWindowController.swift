@@ -135,7 +135,6 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                         self.window?.makeFirstResponder(self.displayView)
                         self.gamepads.session = masSession
                         self.hidMouse.session = masSession
-                        self.hidKeyboard.ensureCreated()
                         if self.window?.isKeyWindow == true { self.gamepads.activate() }
                         return
                     } catch {
@@ -306,7 +305,6 @@ final class AndroidWindowController: NSWindowController, NSWindowDelegate {
                     self.window?.makeFirstResponder(self.displayView)
                     self.gamepads.session = session
                     self.hidMouse.session = session
-                    self.hidKeyboard.ensureCreated()
                     if self.window?.isKeyWindow == true { self.gamepads.activate() }
                     self.watchOrientation()
                 }

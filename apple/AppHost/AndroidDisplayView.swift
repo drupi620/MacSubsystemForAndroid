@@ -291,11 +291,11 @@ final class AndroidDisplayView: NSView {
         guard let routing = AndroidKeys.route(for: event) else { return }
         switch routing {
         case .keycode(let code):
-            // Prefer the real UHID hardware keyboard (`deviceId >= 0`, real evdev
-            // scancodes) so games like Minecraft Education receive held gameplay
-            // keys (W/A/S/D/Space/Shift/E/C/1-9) in normal mode as well as in
-            // Virtual Mouse mode, while international punctuation stays on injectText.
-            if hidKeyboard?.handleKeyDown(event) == true { return }
+            // In normal mode always inject keycodes through the display-targeted
+            // InputManager path (`ev.setDisplayId(displayId)`) so keys never leak
+            // to Android's Display 0 launcher when a secondary virtual display is
+            // not globally focused (e.g. OAuth browser login tabs or multi-window).
+            // Virtual Mouse mode still routes captured gameplay keys via hidKeyboard.
             pressedKeycodes[event.keyCode] = code
             session?.injectKey(.down, keycode: code, repeat: event.isARepeat ? 1 : 0,
                                metaState: AndroidKeys.metaState(event.modifierFlags))
@@ -307,7 +307,6 @@ final class AndroidDisplayView: NSView {
     override func keyUp(with event: NSEvent) {
         if hidMouse?.handleKeyUp(event) == true { return }
         if keymapper?.handleKeyUp(event) == true { return }
-        if hidKeyboard?.handleKeyUp(event) == true { return }
         guard let code = pressedKeycodes.removeValue(forKey: event.keyCode) else { return }
         session?.injectKey(.up, keycode: code, metaState: AndroidKeys.metaState(event.modifierFlags))
     }
@@ -322,10 +321,6 @@ final class AndroidDisplayView: NSView {
         }
         keymapper?.handleFlagsChanged(event)
         if keymapper?.aimLocked != true {
-            if hidKeyboard?.handleFlagsChanged(event) == true {
-                super.flagsChanged(with: event)
-                return
-            }
             if let mod = AndroidKeys.modifierKeys[Int(event.keyCode)] {
                 let meta = AndroidKeys.metaState(event.modifierFlags)
                 if event.modifierFlags.contains(mod.flag) {

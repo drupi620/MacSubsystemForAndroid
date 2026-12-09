@@ -151,6 +151,11 @@ Java_com_mas_windowd_MasNative_nativeUhidCreate(JNIEnv* env, jclass /*clazz*/,
     if (juniq) {
         const char* cuniq = env->GetStringUTFChars(juniq, nullptr);
         if (cuniq) {
+            // Set both phys (EVIOCGPHYS -> InputDeviceIdentifier.location) and uniq.
+            // Android's IInputManager.addUniqueIdAssociationByPort matches phys/location
+            // to bind this UHID device exclusively to its owning VirtualDisplay.
+            std::strncpy(reinterpret_cast<char*>(ev.u.create2.phys), cuniq,
+                         sizeof(ev.u.create2.phys) - 1);
             std::strncpy(reinterpret_cast<char*>(ev.u.create2.uniq), cuniq,
                          sizeof(ev.u.create2.uniq) - 1);
             env->ReleaseStringUTFChars(juniq, cuniq);
