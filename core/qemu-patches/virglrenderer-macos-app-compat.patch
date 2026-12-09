@@ -132,6 +132,70 @@
        }
     }
  }
+@@ -2969,15 +3006,30 @@
+    } else if (attachment == GL_COLOR_ATTACHMENT0){
+       glFramebufferTexture2DMultisampleEXT(target, attachment, textarget,
+                                            texture, level, samples);
+-   } else if (attachment == GL_STENCIL_ATTACHMENT || attachment == GL_DEPTH_ATTACHMENT) {
+-      GLenum internalformat =
+-              attachment == GL_STENCIL_ATTACHMENT ?  GL_STENCIL_INDEX8 : GL_DEPTH_COMPONENT16;
++   } else if (attachment == GL_STENCIL_ATTACHMENT ||
++              attachment == GL_DEPTH_ATTACHMENT ||
++              attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
++      GLenum internalformat;
++      if (attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
++         internalformat = (res->base.format == VIRGL_FORMAT_Z32_FLOAT_S8X24_UINT)
++                             ? GL_DEPTH32F_STENCIL8
++                             : GL_DEPTH24_STENCIL8;
++      } else if (attachment == GL_STENCIL_ATTACHMENT) {
++         internalformat = GL_STENCIL_INDEX8;
++      } else {
++         internalformat = (res->base.format == VIRGL_FORMAT_Z24X8_UNORM)
++                             ? GL_DEPTH_COMPONENT24
++                             : GL_DEPTH_COMPONENT16;
++      }
+ 
+-      glGenRenderbuffers(1, &res->rbo_id);
++      if (!res->rbo_id) {
++         glGenRenderbuffers(1, &res->rbo_id);
++      }
+       glBindRenderbuffer(GL_RENDERBUFFER, res->rbo_id);
+       glRenderbufferStorageMultisampleEXT(GL_RENDERBUFFER, samples,
+-                                          internalformat, res->base.width0,
+-                                          res->base.height0);
++                                          internalformat,
++                                          u_minify(res->base.width0, level),
++                                          u_minify(res->base.height0, level));
+       glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment,
+                                 GL_RENDERBUFFER, res->rbo_id);
+       glBindRenderbuffer(GL_RENDERBUFFER, 0);
+@@ -3305,6 +3357,26 @@
+ 
+    if (sub_ctx->nr_cbufs > 0 || sub_ctx->zsurf) {
+       status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++      if (status == GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE) {
++         /* Fall back to single-sampled attachments if implicit MSAA sample counts
++          * disagree (e.g. mixed color/depth sample counts or MRT on ANGLE ES 3.0),
++          * avoiding GL_INVALID_FRAMEBUFFER_OPERATION and context loss. */
++         if (sub_ctx->zsurf && sub_ctx->zsurf->texture) {
++            struct vrend_surface *zs = sub_ctx->zsurf;
++            vrend_fb_bind_texture_id(zs->texture, zs->gl_id, 0, zs->level,
++                                     zs->first_layer != zs->last_layer ? -1 :
++                                     (GLint)zs->first_layer, 0);
++         }
++         for (uint32_t i = 0; i < sub_ctx->nr_cbufs; i++) {
++            struct vrend_surface *cs = sub_ctx->surf[i];
++            if (cs && cs->texture) {
++               vrend_fb_bind_texture_id(cs->texture, cs->gl_id, i, cs->level,
++                                        cs->first_layer != cs->last_layer ? -1 :
++                                        (GLint)cs->first_layer, 0);
++            }
++         }
++         status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++      }
+       if (status != GL_FRAMEBUFFER_COMPLETE)
+          virgl_error("Failed to complete framebuffer 0x%x %s\n", status, ctx->debug_name);
+    }
 @@ -11907,9 +11929,9 @@
  
  static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
