@@ -70,7 +70,7 @@ public:
 private:
     void handleDecodedFrame(mas::codec2::VTDecodedOutputFrame&& frame, uint64_t generation);
     void handleStreamError(VTStatus status, uint64_t generation);
-    void closeRemoteStreamLocked();
+    uint32_t detachRemoteStreamLocked();
     uint32_t codecFourCC() const;
 
     const CodecType mCodec;

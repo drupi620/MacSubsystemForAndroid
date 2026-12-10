@@ -4,7 +4,7 @@
 # Restricts direct read/write access on the com.mas.videotoolbox virtio-serial
 # device to the dedicated vendor_mas_media_c2 Codec2 HAL domain.
 
-type vendor_mas_media_c2, domain;
+type vendor_mas_media_c2, domain, mlstrustedsubject;
 type vendor_mas_media_c2_exec, exec_type, vendor_file_type, file_type;
 
 init_daemon_domain(vendor_mas_media_c2)
@@ -33,6 +33,11 @@ allow vendor_mas_media_c2 dmabuf_system_heap_device:chr_file r_file_perms;
 get_prop(vendor_mas_media_c2, vendor_minigbm_prop)
 allow vendor_mas_media_c2 gpu_device:dir r_dir_perms;
 allow vendor_mas_media_c2 gpu_device:chr_file { rw_file_perms map };
+
+# Android 17+ memfd_class: allow reading/writing Codec2 AIDL BufferPool
+# MessageQueue memfd_files created by untrusted_app / appdomain clients
+# (mirrors private/mediaswcodec.te).
+allow vendor_mas_media_c2 appdomain:memfd_file { getattr read write map };
 
 # Oneshot boot helper that creates /dev/virtio-ports/com.mas.videotoolbox
 type vendor_mas_vt_init, domain;

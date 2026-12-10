@@ -8,6 +8,7 @@
 # Environment:
 #   LINEAGE_BRANCH   default lineage-24.0 (Android 17)
 #   BUILD_VARIANT    default userdebug
+#   WITH_MICROG      default true (bundle open-source microG via vendor/partner_gms)
 #   WORKDIR          where the ~300 GB source tree lives (default ./lineage)
 #
 # Needs Ubuntu (22.04 or later), about 300 GB of disk, 32 GB of RAM and several
@@ -18,17 +19,21 @@
 #   * ADB doesn't ask "Allow USB debugging?". The VM has no screen anyone sees,
 #     and its adbd is only reachable through 127.0.0.1 on the Mac (QEMU forwards
 #     127.0.0.1:58526 to it), so the prompt protects nothing and blocks everything.
-#   * No Google apps: the image is the lightest one LineageOS offers.
+#   * Open-source microG (GmsCore, FakeStore, GsfProxy) via lineageos4microg's
+#     vendor/partner_gms (WITH_MICROG=true) so apps/games relying on Google Play
+#     Services / Firebase work out of the box using LineageOS's built-in
+#     restricted microG signature spoofing on userdebug builds.
 set -euo pipefail
 
 OUT_DIR="$(mkdir -p "${1:-$PWD/out}" && cd "${1:-$PWD/out}" && pwd)"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BRANCH="${LINEAGE_BRANCH:-lineage-24.0}"
 VARIANT="${BUILD_VARIANT:-userdebug}"
+WITH_MICROG="${WITH_MICROG:-true}"
 TARGET="virtio_arm64only"
 WORKDIR="${WORKDIR:-$PWD/lineage}"
 
-echo "Building LineageOS ${BRANCH} ${TARGET} (${VARIANT}) in ${WORKDIR}"
+echo "Building LineageOS ${BRANCH} ${TARGET} (${VARIANT}, microG=${WITH_MICROG}) in ${WORKDIR}"
 
 if command -v apt-get >/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
@@ -37,7 +42,7 @@ if command -v apt-get >/dev/null; then
         gnupg gperf imagemagick protobuf-compiler python3-protobuf lib32readline-dev lib32z1-dev libdw-dev \
         libelf-dev lz4 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
         squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-yaml qemu-utils \
-        glslang-tools python3-mako meson
+        glslang-tools python3-mako meson default-jre-headless
 fi
 git config --global user.name >/dev/null || git config --global user.name "Mac Android Subsystem"
 git config --global user.email >/dev/null || git config --global user.email "build@localhost"
@@ -56,11 +61,35 @@ ccache -M 50G >/dev/null || true
 mkdir -p "${WORKDIR}/android"
 cd "${WORKDIR}/android"
 repo init -u https://github.com/LineageOS/android.git -b "${BRANCH}" --git-lfs --no-clone-bundle --depth 1
+
+# Optionally pull in lineageos4microg's prebuilt FOSS microG vendor tree
+# (vendor/partner_gms). envsetup.sh automatically runs its vendorsetup.sh to
+# download and verify the signed GmsCore/FakeStore/GsfProxy/F-Droid APKs.
+MICROG_MANIFEST="${WORKDIR}/android/.repo/local_manifests/microg.xml"
+if [ "${WITH_MICROG}" = "true" ]; then
+    mkdir -p "$(dirname "${MICROG_MANIFEST}")"
+    cat > "${MICROG_MANIFEST}" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <project path="vendor/partner_gms" name="lineageos4microg/android_vendor_partner_gms" remote="github" revision="master" />
+</manifest>
+EOF
+else
+    rm -f "${MICROG_MANIFEST}"
+fi
+
 repo sync -c --prune --force-sync --no-tags --retry-fetches=8 -j"$(nproc)"
 
 # ADB without the authorization prompt (see above). vendor/lineage/config/common.mk
 # sets ro.adb.secure=0 when WITH_ADB_INSECURE is defined.
 export WITH_ADB_INSECURE=true
+
+# Enable vendor/partner_gms (microG) in vendor/lineage/config/partner_gms.mk.
+if [ "${WITH_MICROG}" = "true" ]; then
+    export WITH_GMS=true
+else
+    unset WITH_GMS || true
+fi
 
 # Stage MAS VideoToolbox Codec2 HAL + raw-SHM display daemon into the ROM tree.
 MAS_VENDOR_DST="${WORKDIR}/android/vendor/mas/codec2"
@@ -81,11 +110,13 @@ cp -f "${REPO_ROOT}/core/protocol/mas_camera_protocol.h" "${MAS_CAMERA_DST}/incl
 
 # LineageOS envsetup.sh / breakfast reference optional unset vars, so relax -u here.
 # Run breakfast first so roomservice fetches device/*/${TARGET} on a clean sync.
+# Note: vendor/partner_gms/vendorsetup.sh runs during envsetup.sh and ends with `set +e`,
+# so restore `set -euo pipefail` immediately afterwards.
 set +u
 # shellcheck disable=SC1091
 source build/envsetup.sh
 breakfast "${TARGET}" "${VARIANT}"
-set -u
+set -euo pipefail
 
 # Wire vendor/mas/codec2/mas_vt.mk into the virtio_arm64only product makefile idempotently.
 VIRTIO_PRODUCT_MK="$(find "${WORKDIR}/android/device" -maxdepth 4 -name "lineage_${TARGET}.mk" 2>/dev/null | head -1 || true)"

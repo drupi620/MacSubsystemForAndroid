@@ -141,6 +141,7 @@ final class VirtualHIDMouse {
         } else {
             releaseButtonsAndUnlock()
             destroyDevice()
+            keyboard.destroy()
             onStateChange?(enabled, captured)
         }
     }
@@ -174,6 +175,7 @@ final class VirtualHIDMouse {
         let wasActive = enabled || captured || deviceCreated
         releaseButtonsAndUnlock()
         destroyDevice()
+        keyboard.destroy()
         enabled = false
         if wasActive {
             onStateChange?(enabled, captured)

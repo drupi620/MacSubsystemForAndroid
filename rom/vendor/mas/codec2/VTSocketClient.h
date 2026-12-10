@@ -175,6 +175,10 @@ private:
         VTStreamCallbacks callbacks;
         std::shared_ptr<PendingAck> pending_open;
         std::shared_ptr<PendingAck> pending_flush;
+        std::mutex cb_mutex;
+        std::condition_variable cb_cv;
+        bool closed = false;
+        uint32_t active_callbacks = 0;
     };
 
     VTStatus ensureConnected();
@@ -216,6 +220,7 @@ private:
     std::vector<uint32_t> enc_slot_generation_;
     uint32_t enc_slot_cursor_ = 0;
     std::thread reader_thread_;
+    std::atomic<std::thread::id> reader_tid_{};
 };
 
 }  // namespace mas::codec2

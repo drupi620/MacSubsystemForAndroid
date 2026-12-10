@@ -144,10 +144,6 @@ struct SystemSettingsView: View {
             Section {
                 Toggle("Show Android notifications on the Mac", isOn: $settings.notifications)
                 Toggle("Let Android apps use the microphone", isOn: $settings.microphone)
-                Toggle("Show Android badge on app icons", isOn: $settings.badgeAppIcons)
-                    .onChange(of: settings.badgeAppIcons) { _, _ in
-                        subsystem.refreshLaunchers()
-                    }
                 Toggle("Let Android apps use the camera", isOn: $settings.camera)
                     .onChange(of: settings.camera) { _, enabled in
                         if enabled {
@@ -388,7 +384,6 @@ struct AppsSettingsView: View {
                         AppRow(app: app)
                             .contextMenu {
                                 Button("Open") { subsystem.open(app) }
-                                Button("Show in Finder") { revealLauncher(app) }
                                 Button("Privacy…") { privacyApp = app }
                                     .disabled(subsystem.state != .running)
                                 Divider()
@@ -423,25 +418,19 @@ struct AppsSettingsView: View {
         } isTargeted: { dropTargeted = $0 }
         .sheet(item: $privacyApp) { AppPrivacySheet(app: $0) }
         .navigationTitle("Apps")
-        .navigationSubtitle("Each app is also in Launchpad and Applications › \(AppConfig.launcherFolderName)")
+        .navigationSubtitle("Each Android app opens in its own native window")
         .confirmationDialog("Uninstall \(confirmRemove?.label ?? "")?",
                             isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
                             presenting: confirmRemove) { app in
             Button("Uninstall", role: .destructive) { subsystem.uninstall(app) }
         } message: { _ in
-            Text("The app and its data are removed from Android and its Mac launcher is deleted.")
+            Text("The app and its data are removed from Android.")
         }
     }
 
     private func install() {
         let urls = FilePicker.pickPackages()
         if !urls.isEmpty { subsystem.install(urls) }
-    }
-
-    private func revealLauncher(_ app: AndroidApp) {
-        if let url = LauncherGenerator.existing()[app.package] {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
     }
 }
 

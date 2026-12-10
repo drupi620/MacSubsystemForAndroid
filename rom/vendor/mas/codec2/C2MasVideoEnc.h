@@ -72,7 +72,7 @@ public:
 private:
     void handleEncodedBitstream(mas::codec2::VTEncodedOutputPacket&& pkt, uint64_t generation);
     void handleStreamError(VTStatus status, uint64_t generation);
-    void closeRemoteStreamLocked();
+    uint32_t detachRemoteStreamLocked();
     uint32_t codecFourCC() const;
 
     const CodecType mCodec;

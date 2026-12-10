@@ -275,7 +275,10 @@ final class VirtualMachine: @unchecked Sendable {
             ]
         }
         args += [
-            "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:\(c.adbPort)-:5555",
+            // Disable slirp's fake fec0::/64 IPv6 advertisement so Android does not
+            // attempt broken IPv6 routes on IPv4-only networks (avoids TCP connect
+            // failures and OkHttp stream errors in Aurora Store / Play downloads).
+            "-netdev", "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:\(c.adbPort)-:5555",
             // romfile= : UEFI has its own virtio-net driver, so no option ROM is needed.
             "-device", "virtio-net-pci,netdev=net0,romfile=",
             "-device", "virtio-rng-pci",
